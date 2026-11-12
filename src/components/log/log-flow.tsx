@@ -13,7 +13,7 @@ import { FoodPicker } from "./food-picker";
 import { useBrowserSpeech } from "./use-browser-speech";
 import { useRecorder } from "./use-recorder";
 
-type Stage = "capture" | "type" | "working" | "review" | "item" | "swap" | "add" | "label" | "favorite-name" | "favorites" | "remember";
+type Stage = "capture" | "type" | "check" | "working" | "review" | "item" | "swap" | "add" | "label" | "favorite-name" | "favorites" | "remember";
 type Budget = { today: string; kcalLeft: number | null; currentMeal: DraftMeal["mealType"] };
 type Favorite = { id: string; name: string; kcal: number };
 type Offer = { phrase: string; food_id: string; food_name: string };
@@ -171,6 +171,8 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
       setError(null);
       setWorkingText("Reading your meal");
       setStage("working");
+      // A failure returns to the same screen, so spoken words stay a voice log.
+      const editStage = source === "voice" ? "check" : "type";
       try {
         const response = await fetch("/api/parse", {
           method: "POST",
@@ -180,13 +182,13 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
         const body = await response.json();
         if (!response.ok) {
           setText(input);
-          setStage("type");
+          setStage(editStage);
           setError({ message: body.error, retry: body.retryable ? () => retries.current.parse(input, source) : null });
           return;
         }
         if (body.meals.length === 0) {
           setText(input);
-          setStage("type");
+          setStage(editStage);
           setError({ message: "No food found in that. Try rewording it, or search for the food.", retry: null });
           return;
         }
@@ -196,9 +198,19 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
         go("review");
       } catch {
         setText(input);
-        setStage("type");
+        setStage(editStage);
         setError({ message: "You're offline or the connection dropped. Your text is still here.", retry: () => retries.current.parse(input, source) });
       }
+    },
+    [go],
+  );
+
+  /** Nothing goes to the AI until the person has seen what was heard. */
+  const checkTranscript = useCallback(
+    (spoken: string) => {
+      setError(null);
+      setText(spoken);
+      go("check");
     },
     [go],
   );
@@ -225,13 +237,13 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
           return;
         }
         pendingAudio.current = null;
-        await parse(body.transcript, "voice");
+        checkTranscript(body.transcript);
       } catch {
         setStage("capture");
         setError({ message: "You're offline or the connection dropped. Your recording is still here.", retry: () => retries.current.transcribe(audio) });
       }
     },
-    [parse],
+    [checkTranscript],
   );
 
   useEffect(() => {
@@ -239,7 +251,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   }, [parse, transcribe]);
 
   const recorder = useRecorder(transcribe);
-  const speech = useBrowserSpeech(useCallback((spoken: string) => void parse(spoken, "voice"), [parse]));
+  const speech = useBrowserSpeech(checkTranscript);
   const voice = browserVoice ? speech : recorder;
   const voiceError = browserVoice ? (speech.error ? SPEECH_MESSAGES[speech.error] : null) : recorder.error ? RECORDER_MESSAGES[recorder.error] : null;
 
@@ -440,11 +452,12 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   const totals = meal ? totalsOf(meal.items) : null;
   const leftAfter = budget.kcalLeft !== null && meal?.eatenOn === budget.today && totals ? budget.kcalLeft - totals.kcal : null;
   const yesterdayMeal = budget.currentMeal;
-  const backStage = (stage === "item" || stage === "add" || stage === "favorite-name") ? "review" : stage === "swap" ? "item" : stage === "label" ? "add" : stage === "type" || stage === "favorites" ? "capture" : stage === "review" ? (mealIndex > 0 ? "review" : "capture") : null;
+  const backStage = (stage === "item" || stage === "add" || stage === "favorite-name") ? "review" : stage === "swap" ? "item" : stage === "label" ? "add" : stage === "type" || stage === "check" || stage === "favorites" ? "capture" : stage === "review" ? (mealIndex > 0 ? "review" : "capture") : null;
 
   const title: Record<Stage, string> = {
     capture: "Log a meal",
     type: "Type your meal",
+    check: "Check what you said",
     working: workingText,
     review: meals.length > 1 ? `Meal ${mealIndex + 1} of ${meals.length}` : "Check your meal",
     item: "Edit item",
@@ -467,6 +480,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
             aria-label="Back"
             onClick={() => {
               setError(null);
+              if (stage === "check") setText("");
               if (stage === "review" && mealIndex > 0) setMealIndex(mealIndex - 1);
               go(backStage, "nav-back");
             }}
@@ -528,12 +542,12 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
               </div>
             ) : null}
 
-            {stage === "type" ? (
+            {stage === "type" || stage === "check" ? (
               <form
                 className="flex min-h-0 flex-1 flex-col gap-3"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (text.trim()) void parse(text.trim(), "text");
+                  if (text.trim()) void parse(text.trim(), stage === "check" ? "voice" : "text");
                 }}
               >
                 <label className="block">

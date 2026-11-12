@@ -419,8 +419,14 @@ test("speaking uses the browser, finishes after a pause, and needs no Gemini", a
   await expect(page.getByText("just milk")).toBeVisible();
   await expectDesignRules(page);
 
-  // Nobody taps stop: the pause ends it, and the words go to the review page.
-  await expect(page.getByRole("heading", { name: "Check your meal" })).toBeVisible({ timeout: 10_000 });
+  // Nobody taps stop: the pause ends it, and the words wait to be checked.
+  await expect(page.getByRole("heading", { name: "Check what you said" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel("What you ate")).toHaveValue("just milk");
+  await expectDesignRules(page);
+  expect((await mockStats(page)).parse).toBe(before.parse);
+
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Check your meal" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Edit Milk/ })).toBeVisible();
 
   const after = await mockStats(page);
@@ -441,6 +447,73 @@ test("tapping stop finishes right away", async ({ page }, info) => {
   await page.getByRole("button", { name: "Start recording" }).click();
   await expect(page.getByText("just milk")).toBeVisible();
   await page.getByRole("button", { name: "Stop recording" }).click();
+  await expect(page.getByRole("heading", { name: "Check what you said" })).toBeVisible();
+});
+
+async function speakAndStop(page: Page) {
+  await page.goto("/log");
+  await page.getByRole("button", { name: "Start recording" }).click();
+  await expect(page.getByText("just silk")).toBeVisible();
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  await expect(page.getByRole("heading", { name: "Check what you said" })).toBeVisible();
+}
+
+test("fixing misheard words sends and saves the fixed words as a voice log", async ({ page }, info) => {
+  await fakeSpeech(page, { words: "just silk" });
+  await signIn(page, logEmailFor(info.project.name));
+  await speakAndStop(page);
+
+  // The keyboard stays closed until the person taps the words.
+  const words = page.getByLabel("What you ate");
+  await expect(words).toHaveValue("just silk");
+  await expect(words).not.toBeFocused();
+
+  await words.fill("just milk");
+  const sent = page.waitForRequest("**/api/parse");
+  await page.getByRole("button", { name: "Continue" }).click();
+  expect((await sent).postDataJSON()).toEqual({ text: "just milk", source: "voice" });
+  await expect(page.getByRole("button", { name: /Edit Milk/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("heading", { name: /^Hi,/ })).toBeVisible();
+  const [meal] = queryJson<{ source: string; transcript: string }>(`select source, transcript from public.meals where user_id = (select id from auth.users where email = '${logEmailFor(info.project.name)}')`);
+  expect(meal).toEqual({ source: "voice", transcript: "just milk" });
+});
+
+test("going back from the words sends nothing and leaves nothing behind", async ({ page }, info) => {
+  await fakeSpeech(page, { words: "just silk" });
+  await signIn(page, logEmailFor(info.project.name));
+  const before = await mockStats(page);
+  await speakAndStop(page);
+
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("heading", { name: "Log a meal" })).toBeVisible();
+  expect((await mockStats(page)).parse).toBe(before.parse);
+
+  await page.getByRole("button", { name: "Type instead" }).click();
+  await expect(page.getByLabel("What you ate")).toHaveValue("");
+});
+
+test("a failed parse returns to the words and still counts as voice", async ({ page }, info) => {
+  await fakeSpeech(page, { words: "just silk" });
+  await signIn(page, logEmailFor(info.project.name));
+  await speakAndStop(page);
+
+  let failed = false;
+  await page.route("**/api/parse", async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    await route.abort();
+  });
+  await page.getByLabel("What you ate").fill("just milk");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator("p[role=alert]")).toContainText("Your text is still here");
+  await expect(page.getByRole("heading", { name: "Check what you said" })).toBeVisible();
+  await expect(page.getByLabel("What you ate")).toHaveValue("just milk");
+
+  const sent = page.waitForRequest("**/api/parse");
+  await page.getByRole("button", { name: "Continue" }).click();
+  expect((await sent).postDataJSON()).toEqual({ text: "just milk", source: "voice" });
   await expect(page.getByRole("heading", { name: "Check your meal" })).toBeVisible();
 });
 
@@ -582,6 +655,12 @@ test.describe("once a Gemini key is added", () => {
     await page.waitForTimeout(600);
     await page.getByRole("button", { name: "Stop recording" }).click();
 
+    await expect(page.getByRole("heading", { name: "Check what you said" })).toBeVisible();
+    await expect(page.getByLabel("What you ate")).toHaveValue(/60 grams of quick oats/);
+    await expectDesignRules(page);
+    expect((await mockStats(page)).parse).toBe(before.parse);
+
+    await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByRole("heading", { name: "Check your meal" })).toBeVisible();
     await expect(page.getByText(/60 grams of quick oats/)).toBeVisible();
 
