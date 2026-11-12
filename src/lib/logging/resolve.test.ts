@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ParsedItem, RestaurantResult } from "../ai/schemas";
-import { resolveMeals, withBroaderSearch, withStatedWeight, type ResolveDeps } from "./resolve";
+import { candidateLabel, resolveMeals, withBroaderSearch, withStatedWeight, type ResolveDeps } from "./resolve";
 import type { DraftFood } from "./types";
 
 const usda = (name: string, kcal = 100, extra: Partial<DraftFood> = {}): DraftFood => ({
@@ -106,9 +106,65 @@ describe("the order of food sources", () => {
       brandedFoods: vi.fn(async () => [usda("Barebells bar")]),
       pickFoods: vi.fn(async (items) => (items[0].candidates[0] === "Not it" ? [null] : [0])),
     });
-    const { meals } = await run([parsed("protein bar", { brand: "Barebells" })], d);
+    const { meals } = await run([parsed("protein bar")], d);
     expect(meals[0].items[0].food.name).toBe("Barebells bar");
+    expect(d.usdaCandidates).toHaveBeenCalled();
     expect(d.estimateFood).not.toHaveBeenCalled();
+  });
+
+  it("checks branded foods before generic ones when a brand is named", async () => {
+    const d = deps({
+      usdaCandidates: vi.fn(async () => [usda("Milk, reduced fat")]),
+      brandedFoods: vi.fn(async () => [usda("ULTRA-FILTERED MILK", 50, { brand: "Fairlife" })]),
+    });
+    const { meals } = await run([parsed("milk", { brand: "Fairlife", quantity: 240 })], d);
+    expect(meals[0].items[0].food.brand).toBe("Fairlife");
+    expect(d.brandedFoods).toHaveBeenCalledWith("Fairlife milk");
+    expect(d.usdaCandidates).not.toHaveBeenCalled();
+  });
+
+  it("doesn't repeat the brand in the search when the food already names it", async () => {
+    const d = deps({ brandedFoods: vi.fn(async () => [usda("Barebells bar")]) });
+    await run([parsed("barebells protein bar", { brand: "Barebells" })], d);
+    expect(d.brandedFoods).toHaveBeenCalledWith("barebells protein bar");
+  });
+
+  it("picks branded and generic items together in one AI call", async () => {
+    const d = deps({
+      usdaCandidates: vi.fn(async () => [usda("Bananas, raw")]),
+      brandedFoods: vi.fn(async () => [usda("PROTEIN BAR", 360, { brand: "Barebells" })]),
+    });
+    const { meals } = await run([parsed("protein bar", { brand: "Barebells" }), parsed("banana")], d);
+    expect(d.pickFoods).toHaveBeenCalledTimes(1);
+    expect(meals[0].items.map((i) => i.food.name)).toEqual(["PROTEIN BAR", "Bananas, raw"]);
+    expect(d.brandedFoods).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a generic food when no branded product is the one they named", async () => {
+    const d = deps({
+      usdaCandidates: vi.fn(async () => [usda("Yogurt, Greek, plain, nonfat")]),
+      brandedFoods: vi.fn(async () => [usda("STRAWBERRY YOGURT", 90, { brand: "Oikos" })]),
+      pickFoods: vi.fn(async (items) => items.map((item: { candidates: string[] }) => (item.candidates[0].includes("STRAWBERRY") ? null : 0))),
+    });
+    const { meals } = await run([parsed("plain greek yogurt", { brand: "Oikos" })], d);
+    expect(meals[0].items[0].food.name).toBe("Yogurt, Greek, plain, nonfat");
+    expect(d.pickFoods).toHaveBeenCalledTimes(2);
+    expect(d.brandedFoods).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes to generic foods when the branded search finds nothing", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Milk, whole")]) });
+    const { meals } = await run([parsed("milk", { brand: "Store brand" })], d);
+    expect(meals[0].items[0].food.name).toBe("Milk, whole");
+    expect(d.brandedFoods).toHaveBeenCalledTimes(1);
+    expect(d.pickFoods).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the label's serving size for a branded food", async () => {
+    const bar = usda("PROTEIN BAR", 360, { brand: "Barebells", portions: [{ label: "serving", grams: 55 }, { label: "bar", grams: 55 }] });
+    const d = deps({ brandedFoods: vi.fn(async () => [bar]) });
+    const { meals } = await run([parsed("protein bar", { brand: "Barebells", quantity: 2, unit: "bars", grams_per_unit_estimate: 60 })], d);
+    expect(meals[0].items[0].grams).toBe(110);
   });
 
   it("builds a dish from database ingredients before estimating", async () => {
@@ -294,5 +350,26 @@ describe("meals", () => {
     const d = deps({ estimateFood: vi.fn(async () => { throw new Error("down"); }) });
     const { unresolved } = await run([parsed("mystery")], d);
     expect(unresolved).toEqual(["mystery"]);
+  });
+});
+
+describe("candidateLabel", () => {
+  it("adds the brand and the label serving so similar products can be told apart", () => {
+    const food = usda("GREEK NONFAT YOGURT", 60, { brand: "Oikos", portions: [{ label: "serving", grams: 150 }, { label: "container", grams: 150 }] });
+    expect(candidateLabel(food)).toBe("Oikos · GREEK NONFAT YOGURT (1 container, 150 g)");
+  });
+
+  it("shows ml for a drink and skips a brand the name already has", () => {
+    const food = usda("FAIRLIFE 2% MILK", 50, { brand: "Fairlife", densityGPerMl: 1, portions: [{ label: "serving", grams: 240 }] });
+    expect(candidateLabel(food)).toBe("FAIRLIFE 2% MILK (serving 240 ml)");
+  });
+
+  it("doesn't call a serving of several units one of them", () => {
+    const food = usda("HIGH PROTEIN MILK SHAKE", 71, { brand: "Core Power", densityGPerMl: 1, portions: [{ label: "serving", grams: 340 }, { label: "fl oz", grams: 29.6 }] });
+    expect(candidateLabel(food)).toBe("Core Power · HIGH PROTEIN MILK SHAKE (serving 340 ml)");
+  });
+
+  it("leaves a generic food's name as it is", () => {
+    expect(candidateLabel(usda("Milk, whole", 61, { portions: [{ label: "cup", grams: 244 }] }))).toBe("Milk, whole");
   });
 });

@@ -2,6 +2,7 @@ import type { DraftFood } from "./types";
 import type { createClient } from "../supabase/server";
 
 type Client = Awaited<ReturnType<typeof createClient>>;
+type Portion = DraftFood["portions"][number];
 
 export const FOOD_COLUMNS =
   "id, name, brand, confidence, source, source_url, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, density_g_per_ml, food_portions(label, grams)";
@@ -62,7 +63,75 @@ export async function searchFoods(supabase: Client, query: string, limit: number
 }
 
 const BRANDED_TIMEOUT_MS = 3000;
+const BRANDED_RESULTS = 10;
 const NUTRIENT = { kcal: 1008, protein: 1003, carbs: 1005, fat: 1004 };
+const GRAM_UNITS = new Set(["g", "grm", "gram", "grams"]);
+const ML_UNITS = new Set(["ml", "mlt", "milliliter", "milliliters"]);
+const LARGEST_SERVING = 2000;
+
+type BrandedFood = {
+  fdcId: number;
+  description: string;
+  brandName?: string;
+  brandOwner?: string;
+  gtinUpc?: string;
+  publishedDate?: string;
+  servingSize?: number;
+  servingSizeUnit?: string;
+  householdServingFullText?: string;
+  foodNutrients?: { nutrientId: number; value?: number }[];
+};
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** "2/3 cup" or "1 BAR" from the label, as a label and the grams for one of it. */
+function householdPortion(text: string | undefined, servingGrams: number): Portion | null {
+  const match = /^\s*(\d+(?:\.\d+)?|\d+\/\d+)\s+([\p{L}][\p{L}\s.]*?)\s*$/u.exec(text ?? "");
+  if (!match) return null;
+  const [top, bottom] = match[1].split("/").map(Number);
+  const amount = bottom ? top / bottom : top;
+  const written = match[2].toLowerCase().replace(/\.$/, "").replace(/\s+/g, " ");
+  // USDA's own unit codes: OZA is a fluid ounce, ONZ an ounce of weight.
+  const label = written === "oza" || written === "fl. oz" ? "fl oz" : written;
+  if (!(amount > 0) || label === "serving" || GRAM_UNITS.has(label) || ML_UNITS.has(label) || label === "oz" || label === "onz") return null;
+  return { label, grams: round1(servingGrams / amount) };
+}
+
+/**
+ * The label's serving, as the weight of one. USDA states branded values per
+ * 100 ml for drinks, so a drink is treated as 1 g per ml: then a bottle or a
+ * cup comes out exactly as the label says.
+ */
+function labelServing(food: BrandedFood): { portions: Portion[]; densityGPerMl: number | null } {
+  const unit = food.servingSizeUnit?.trim().toLowerCase() ?? "";
+  const densityGPerMl = ML_UNITS.has(unit) ? 1 : null;
+  const size = food.servingSize;
+  if (!(GRAM_UNITS.has(unit) || ML_UNITS.has(unit)) || !size || !(size > 0) || size > LARGEST_SERVING) return { portions: [], densityGPerMl };
+  const grams = round1(size);
+  const household = householdPortion(food.householdServingFullText, grams);
+  return { portions: [{ label: "serving", grams }, ...(household ? [household] : [])], densityGPerMl };
+}
+
+/** USDA can list one barcode more than once; the newest label is the one to trust. */
+function newestPerBarcode(foods: BrandedFood[]): BrandedFood[] {
+  const kept: BrandedFood[] = [];
+  const at = new Map<string, number>();
+  for (const food of foods) {
+    const code = food.gtinUpc?.replace(/^0+/, "");
+    if (!code) {
+      kept.push(food);
+      continue;
+    }
+    const index = at.get(code);
+    if (index === undefined) {
+      at.set(code, kept.length);
+      kept.push(food);
+    } else if ((food.publishedDate ?? "") > (kept[index].publishedDate ?? "")) {
+      kept[index] = food;
+    }
+  }
+  return kept;
+}
 
 /** USDA's branded foods, over its API. Optional: it needs a free data.gov key. */
 export async function searchBrandedFoods(query: string, fetcher: typeof fetch = fetch): Promise<DraftFood[]> {
@@ -72,7 +141,7 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
   url.searchParams.set("api_key", key);
   url.searchParams.set("query", query);
   url.searchParams.set("dataType", "Branded");
-  url.searchParams.set("pageSize", "5");
+  url.searchParams.set("pageSize", String(BRANDED_RESULTS));
 
   try {
     const response = await fetcher(url, { signal: AbortSignal.timeout(BRANDED_TIMEOUT_MS) });
@@ -80,10 +149,8 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
       console.error("usda_branded_failed", { status: response.status });
       return [];
     }
-    const body = (await response.json()) as {
-      foods?: { fdcId: number; description: string; brandName?: string; brandOwner?: string; foodNutrients?: { nutrientId: number; value?: number }[] }[];
-    };
-    return (body.foods ?? []).flatMap((food) => {
+    const body = (await response.json()) as { foods?: BrandedFood[] };
+    return newestPerBarcode(body.foods ?? []).flatMap((food) => {
       const value = (id: number) => food.foodNutrients?.find((n) => n.nutrientId === id)?.value;
       const kcal = value(NUTRIENT.kcal);
       const protein = value(NUTRIENT.protein);
@@ -102,8 +169,7 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
           protein,
           carbs,
           fat,
-          densityGPerMl: null,
-          portions: [],
+          ...labelServing(food),
           newFood: { source: "usda" as const, sourceId: String(food.fdcId) },
         },
       ];

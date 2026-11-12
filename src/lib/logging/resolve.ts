@@ -194,13 +194,51 @@ async function roughEstimate(parsed: ParsedItem, deps: ResolveDeps): Promise<Dra
 }
 
 /**
- * The approved order: aliases and saved foods, USDA, USDA branded, the chain's
- * official page, built from ingredients, and an AI estimate only as a last resort.
+ * What the matcher reads for each option. USDA's branded names are often just
+ * "GREEK NONFAT YOGURT", so without the brand and the label size the options
+ * look the same.
+ */
+export function candidateLabel(food: DraftFood): string {
+  const name = food.brand && !normalize(food.name).includes(normalize(food.brand)) ? `${food.brand} · ${food.name}` : food.name;
+  const serving = food.portions.find((portion) => portion.label === "serving");
+  if (!serving) return name;
+  // Named only when the serving is exactly one of it, such as "1 bar".
+  const household = food.portions.find((portion) => portion.label !== "serving" && portion.grams === serving.grams);
+  const size = `${serving.grams} ${food.densityGPerMl === 1 ? "ml" : "g"}`;
+  return `${name} (${household ? `1 ${household.label}, ${size}` : `serving ${size}`})`;
+}
+
+type Pick = { index: number; candidates: DraftFood[]; branded?: boolean };
+
+/** One AI call chooses among database entries for all the items given. */
+async function pickAll(needsPick: Pick[], items: ParsedItem[], deps: ResolveDeps): Promise<(number | null)[]> {
+  if (needsPick.length === 0) return [];
+  try {
+    return await deps.pickFoods(
+      needsPick.map(({ index, candidates }) => ({ phrase: items[index].phrase, food: items[index].food, candidates: candidates.map(candidateLabel) })),
+    );
+  } catch {
+    // Still from the database, so show the top match and let the person check it.
+    for (const { index } of needsPick) items[index] = { ...items[index], assumptions: [...items[index].assumptions, "Best match. Tap to check"] };
+    return needsPick.map(() => 0);
+  }
+}
+
+const brandedQuery = (parsed: ParsedItem) => (parsed.brand && !normalize(parsed.food).includes(normalize(parsed.brand)) ? `${parsed.brand} ${parsed.food}` : parsed.food);
+
+/**
+ * The approved order: aliases and saved foods, the chain's official page, then
+ * USDA branded before generic USDA when a brand was named (generic first when
+ * not), built from ingredients, and an AI estimate only as a last resort.
  */
 async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promise<DraftItem[][]> {
   const items = parsedItems.map(withStatedWeight);
   const results: (DraftItem[] | null)[] = items.map(() => null);
-  const needsPick: { index: number; candidates: DraftFood[] }[] = [];
+  const needsPick: Pick[] = [];
+  const triedBranded = new Set<number>();
+  const savedFor = new Map<number, DraftFood[]>();
+
+  const genericCandidates = async (index: number) => [...(savedFor.get(index) ?? []), ...(await deps.usdaCandidates(items[index].food))];
 
   await Promise.all(
     items.map(async (parsed, index) => {
@@ -235,26 +273,39 @@ async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promi
         }
       }
 
-      const usda = await deps.usdaCandidates(parsed.food);
-      const candidates = [...saved, ...usda];
+      savedFor.set(index, saved);
+
+      // A named brand means the label's numbers, not a generic stand-in.
+      if (parsed.brand) {
+        triedBranded.add(index);
+        const branded = await deps.brandedFoods(brandedQuery(parsed));
+        if (branded.length > 0) {
+          needsPick.push({ index, candidates: branded, branded: true });
+          return;
+        }
+      }
+
+      const candidates = await genericCandidates(index);
       if (candidates.length > 0) needsPick.push({ index, candidates });
     }),
   );
 
-  // One AI call chooses among database entries for all items at once.
-  if (needsPick.length > 0) {
-    let picks: (number | null)[];
-    try {
-      picks = await deps.pickFoods(
-        needsPick.map(({ index, candidates }) => ({ phrase: items[index].phrase, food: items[index].food, candidates: candidates.map((c) => c.name) })),
-      );
-    } catch {
-      // Still from the database, so show the top match and let the person check it.
-      picks = needsPick.map(() => 0);
-      for (const { index } of needsPick) items[index] = { ...items[index], assumptions: [...items[index].assumptions, "Best match. Tap to check"] };
-    }
-    needsPick.forEach(({ index, candidates }, i) => {
-      const pick = picks[i];
+  const picks = await pickAll(needsPick, items, deps);
+  const brandedMisses: number[] = [];
+  needsPick.forEach(({ index, candidates, branded }, i) => {
+    const pick = picks[i];
+    if (pick !== null) results[index] = [itemFrom(items[index], candidates[pick])];
+    else if (branded) brandedMisses.push(index);
+  });
+
+  // No branded product was the one they named, so try the generic foods.
+  if (brandedMisses.length > 0) {
+    const fallback = (await Promise.all(brandedMisses.map(async (index) => ({ index, candidates: await genericCandidates(index) })))).filter(
+      (pick) => pick.candidates.length > 0,
+    );
+    const second = await pickAll(fallback, items, deps);
+    fallback.forEach(({ index, candidates }, i) => {
+      const pick = second[i];
       if (pick !== null) results[index] = [itemFrom(items[index], candidates[pick])];
     });
   }
@@ -263,11 +314,11 @@ async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promi
     items.map(async (parsed, index) => {
       if (results[index]) return;
 
-      const branded = await deps.brandedFoods(parsed.brand ? `${parsed.brand} ${parsed.food}` : parsed.food);
+      const branded = triedBranded.has(index) ? [] : await deps.brandedFoods(brandedQuery(parsed));
       if (branded.length > 0) {
         let pick: number | null = null;
         try {
-          [pick] = await deps.pickFoods([{ phrase: parsed.phrase, food: parsed.food, candidates: branded.map((f) => f.name) }]);
+          [pick] = await deps.pickFoods([{ phrase: parsed.phrase, food: parsed.food, candidates: branded.map(candidateLabel) }]);
         } catch {
           pick = null;
         }
