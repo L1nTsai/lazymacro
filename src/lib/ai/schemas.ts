@@ -6,7 +6,6 @@ export const parsedItemSchema = z.object({
   brand: z.string().nullable(),
   quantity: z.number().nullable(),
   unit: z.string(),
-  grams_per_unit_estimate: z.number().nullable(),
   restaurant: z.string().nullable(),
   modifications: z.array(z.string()),
   assumptions: z.array(z.string()),
@@ -29,7 +28,7 @@ export const pickSchema = z.object({
 });
 
 export const dishSchema = z.object({
-  parts: z.array(z.object({ food: z.string(), grams: z.number() })),
+  parts: z.array(z.object({ food: z.string() })),
 });
 
 export const estimateSchema = z.object({
@@ -37,7 +36,6 @@ export const estimateSchema = z.object({
   protein_per_100g: z.number(),
   carbs_per_100g: z.number(),
   fat_per_100g: z.number(),
-  grams_per_serving: z.number(),
 });
 export type Estimate = z.infer<typeof estimateSchema>;
 
@@ -54,3 +52,18 @@ export const restaurantSchema = z.object({
   adjusted: z.boolean(),
 });
 export type RestaurantResult = z.infer<typeof restaurantSchema>;
+
+export const groceriesSchema = z.object({
+  items: z.array(
+    z.object({
+      name: z.string(),
+      food: z.string(),
+      brand: z.string().nullable(),
+      shape: z.enum(["carton", "bottle", "jar", "eggs", "tub", "produce", "meat", "box", "can", "bag"]),
+      location: z.enum(["fridge", "freezer", "pantry"]),
+      count: z.number().nullable(),
+      grams: z.number().nullable(),
+    }),
+  ),
+});
+export type Grocery = z.infer<typeof groceriesSchema>["items"][number];

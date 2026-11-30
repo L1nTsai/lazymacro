@@ -24,12 +24,12 @@ beforeEach(() => vi.stubEnv("USDA_API_KEY", "test-key"));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("searchBrandedFoods", () => {
-  it("asks for ten branded results", async () => {
+  it("asks for a long list of branded results", async () => {
     const fetcher = respond([]);
     await searchBrandedFoods("barebells bar", fetcher);
     const url = fetcher.mock.calls[0][0] as URL;
     expect(url.searchParams.get("dataType")).toBe("Branded");
-    expect(url.searchParams.get("pageSize")).toBe("10");
+    expect(url.searchParams.get("pageSize")).toBe("50");
   });
 
   it("keeps the label serving and the household size from the label", async () => {
@@ -75,6 +75,13 @@ describe("searchBrandedFoods", () => {
     );
     expect(foods.map((f) => f.newFood?.sourceId)).toEqual(["2", "3"]);
     expect(foods[0].kcal).toBe(364);
+  });
+
+  it("puts the named brand first and keeps fifteen", async () => {
+    const others = Array.from({ length: 20 }, (_, i) => product({ fdcId: i + 10, brandName: "Other" }));
+    const foods = await searchBrandedFoods("quest bar", respond([...others, product({ fdcId: 99, brandName: "Quest" })]), "Quest");
+    expect(foods).toHaveLength(15);
+    expect(foods[0].brand).toBe("Quest");
   });
 
   it("returns nothing without a key", async () => {

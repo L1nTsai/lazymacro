@@ -39,7 +39,7 @@ export function resolveDeps(supabase: Client, userId: string): ResolveDeps {
     // Everyday foods can rank as low as 37th for a bare word like "milk", because
     // USDA lists many variants, so the matcher needs a long list to choose from.
     usdaCandidates: (query) => withBroaderSearch(query, (q) => searchFoods(supabase, q, CANDIDATE_LIMIT, ["usda"])),
-    brandedFoods: (query) => searchBrandedFoods(query),
+    brandedFoods: (query, brand) => searchBrandedFoods(query, fetch, brand),
     pickFoods,
     lookupRestaurant,
     buildDish,

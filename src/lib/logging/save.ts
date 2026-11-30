@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type { createClient } from "../supabase/server";
-import { draftMealSchema, type DraftFood } from "./types";
+import { draftItemSchema, draftMealSchema, type DraftFood } from "./types";
 
 type Client = Awaited<ReturnType<typeof createClient>>;
 
+/** Nothing is saved until every item has an amount. */
+const confirmedItemSchema = draftItemSchema.extend({ quantity: z.number().positive().max(100000), grams: z.number().positive().max(100000) });
+
 export const confirmSchema = z.object({
-  meals: z.array(draftMealSchema).min(1).max(10),
+  meals: z.array(draftMealSchema.extend({ items: z.array(confirmedItemSchema).max(50) })).min(1).max(10),
   favoriteName: z.string().trim().min(1).max(80).nullable(),
 });
 

@@ -25,7 +25,6 @@ const parsed = (food: string, extra: Partial<ParsedItem> = {}): ParsedItem => ({
   brand: null,
   quantity: 100,
   unit: "g",
-  grams_per_unit_estimate: null,
   restaurant: null,
   modifications: [],
   assumptions: [],
@@ -54,7 +53,7 @@ const context = { today: "2026-11-05", hour: 8, source: "text" as const, transcr
 const run = (items: ParsedItem[], d: ResolveDeps, when: "today" | "yesterday" = "today", meal: "lunch" | null = null) =>
   resolveMeals({ meals: [{ when, meal, items }] }, context, d);
 
-const estimate = { kcal_per_100g: 200, protein_per_100g: 10, carbs_per_100g: 20, fat_per_100g: 8, grams_per_serving: 250 };
+const estimate = { kcal_per_100g: 200, protein_per_100g: 10, carbs_per_100g: 20, fat_per_100g: 8 };
 
 describe("the order of food sources", () => {
   it("uses a person's alias first and asks the AI nothing", async () => {
@@ -119,14 +118,14 @@ describe("the order of food sources", () => {
     });
     const { meals } = await run([parsed("milk", { brand: "Fairlife", quantity: 240 })], d);
     expect(meals[0].items[0].food.brand).toBe("Fairlife");
-    expect(d.brandedFoods).toHaveBeenCalledWith("Fairlife milk");
+    expect(d.brandedFoods).toHaveBeenCalledWith("Fairlife milk", "Fairlife");
     expect(d.usdaCandidates).not.toHaveBeenCalled();
   });
 
   it("doesn't repeat the brand in the search when the food already names it", async () => {
     const d = deps({ brandedFoods: vi.fn(async () => [usda("Barebells bar")]) });
     await run([parsed("barebells protein bar", { brand: "Barebells" })], d);
-    expect(d.brandedFoods).toHaveBeenCalledWith("barebells protein bar");
+    expect(d.brandedFoods).toHaveBeenCalledWith("barebells protein bar", "Barebells");
   });
 
   it("picks branded and generic items together in one AI call", async () => {
@@ -163,19 +162,19 @@ describe("the order of food sources", () => {
   it("uses the label's serving size for a branded food", async () => {
     const bar = usda("PROTEIN BAR", 360, { brand: "Barebells", portions: [{ label: "serving", grams: 55 }, { label: "bar", grams: 55 }] });
     const d = deps({ brandedFoods: vi.fn(async () => [bar]) });
-    const { meals } = await run([parsed("protein bar", { brand: "Barebells", quantity: 2, unit: "bars", grams_per_unit_estimate: 60 })], d);
+    const { meals } = await run([parsed("protein bar", { brand: "Barebells", quantity: 2, unit: "bars" })], d);
     expect(meals[0].items[0].grams).toBe(110);
   });
 
   it("builds a dish from database ingredients before estimating", async () => {
     const d = deps({
       usdaCandidates: vi.fn(async (q) => (q === "local curry" ? [] : [usda(q)])),
-      buildDish: vi.fn(async () => [{ food: "rice", grams: 200 }, { food: "chicken", grams: 150 }]),
+      buildDish: vi.fn(async () => [{ food: "rice" }, { food: "chicken" }]),
     });
     const { meals } = await run([parsed("local curry", { quantity: 1, unit: "serving" })], d);
     const items = meals[0].items;
     expect(items.map((i) => i.food.name)).toEqual(["rice", "chicken"]);
-    expect(items[0].grams).toBe(200);
+    expect(items.map((i) => i.grams)).toEqual([null, null]);
     expect(items[0].dish).toBe("local curry");
     expect(items[0].food.trust).toBe("estimated");
     expect(d.estimateFood).not.toHaveBeenCalled();
@@ -184,7 +183,7 @@ describe("the order of food sources", () => {
   it("won't build a dish if any part is missing from the database", async () => {
     const d = deps({
       usdaCandidates: vi.fn(async (q) => (q === "rice" ? [usda("rice")] : [])),
-      buildDish: vi.fn(async () => [{ food: "rice", grams: 200 }, { food: "mystery", grams: 50 }]),
+      buildDish: vi.fn(async () => [{ food: "rice" }, { food: "mystery" }]),
       estimateFood: vi.fn(async () => estimate),
     });
     const { meals } = await run([parsed("local curry")], d);
@@ -197,7 +196,8 @@ describe("the order of food sources", () => {
     const item = meals[0].items[0];
     expect(item.food.trust).toBe("rough");
     expect(item.food.newFood).toEqual({ source: "custom", sourceId: null });
-    expect(item.grams).toBe(250);
+    expect(item.grams).toBeNull();
+    expect(item.needsAmount).toBe(true);
     expect(item.assumptions).toContain("AI estimate, not from a database");
   });
 
@@ -224,7 +224,7 @@ describe("the order of food sources", () => {
 
 describe("restaurant food", () => {
   const page: RestaurantResult = { found: true, name: "Deluxe Sandwich", chain: "Chick-fil-A", url: "https://chick-fil-a.com/menu/deluxe", kcal: 490, protein_g: 32, carbs_g: 40, fat_g: 22, serving_grams: null, adjusted: false };
-  const sandwich = parsed("chicken sandwich", { restaurant: "Chick-fil-A", quantity: 1, unit: "serving" });
+  const sandwich = parsed("chicken sandwich", { phrase: "a chicken sandwich", restaurant: "Chick-fil-A", quantity: 1, unit: "serving" });
 
   it("uses the chain's own numbers, keeps the link, and totals what the chain lists", async () => {
     const d = deps({ lookupRestaurant: vi.fn(async () => page) });
@@ -233,7 +233,7 @@ describe("restaurant food", () => {
     expect(item.food.trust).toBe("verified");
     expect(item.food.sourceUrl).toBe(page.url);
     expect(item.food.newFood?.source).toBe("restaurant");
-    expect((item.food.kcal * item.grams) / 100).toBeCloseTo(490, 0);
+    expect((item.food.kcal * item.grams!) / 100).toBeCloseTo(490, 0);
   });
 
   it("keeps the serving weight, so logging the saved dish later gives the same calories", async () => {
@@ -243,7 +243,7 @@ describe("restaurant food", () => {
 
     const later = deps({ lastChoice: vi.fn(async () => saved) });
     const second = (await run([sandwich], later)).meals[0].items[0];
-    expect((second.food.kcal * second.grams) / 100).toBeCloseTo(490, 0);
+    expect((second.food.kcal * second.grams!) / 100).toBeCloseTo(490, 0);
     expect(second.assumptions).toEqual([]);
   });
 
@@ -264,7 +264,7 @@ describe("restaurant food", () => {
 describe("wrong units from the parser", () => {
   it("trusts a weight stated in digits over the parser's unit", async () => {
     const d = deps({ usdaCandidates: vi.fn(async () => [usda("Yogurt, Greek")]) });
-    const bad = parsed("greek yogurt", { phrase: "170 grams of plain greek yogurt", quantity: 170, unit: "serving", grams_per_unit_estimate: 170 });
+    const bad = parsed("greek yogurt", { phrase: "170 grams of plain greek yogurt", quantity: 170, unit: "serving" });
     const { meals } = await run([bad], d);
     expect(meals[0].items[0].grams).toBe(170);
   });
@@ -276,16 +276,30 @@ describe("wrong units from the parser", () => {
     expect(of("300 mil of milk")).toMatchObject({ quantity: 300, unit: "mil" });
     expect(of("300 milliliters of milk")).toMatchObject({ quantity: 300, unit: "milliliters" });
   });
-  it("drops a stray size estimate when a real measure was given", () => {
-    const item = parsed("milk", { phrase: "milk", quantity: 300, unit: "ml", grams_per_unit_estimate: 300 });
-    expect(withStatedWeight(item).grams_per_unit_estimate).toBeNull();
+  it("empties a large count of servings, which is a total with its unit lost", () => {
+    expect(withStatedWeight(parsed("milk", { phrase: "three hundred of milk", quantity: 300, unit: "serving" })).quantity).toBeNull();
   });
-  it("doesn't multiply a total weight by itself when no digits were spoken", () => {
-    const item = parsed("milk", { phrase: "milk", quantity: 300, unit: "serving", grams_per_unit_estimate: 300 });
-    expect(withStatedWeight(item)).toMatchObject({ quantity: 300, unit: "g", grams_per_unit_estimate: null });
+  it("empties an amount nobody said", () => {
+    expect(withStatedWeight(parsed("ground beef", { quantity: 1, unit: "serving" })).quantity).toBeNull();
+    expect(withStatedWeight(parsed("banana", { phrase: "a banana", quantity: 1, unit: "serving" })).quantity).toBe(1);
   });
-  it("still allows a small count that happens to equal its size", () => {
-    const item = parsed("x", { phrase: "two things", quantity: 2, unit: "thing", grams_per_unit_estimate: 2 });
+  it("multiplies a size by the count said with it", () => {
+    const of = (phrase: string, quantity = 2) => withStatedWeight(parsed("x", { phrase, quantity, unit: "scoop" }));
+    expect(of("two 30 g scoops")).toMatchObject({ quantity: 60, unit: "g" });
+    expect(of("2 x 150g yogurts")).toMatchObject({ quantity: 300, unit: "g" });
+    expect(of("3 scoops, 30 g each", 3)).toMatchObject({ quantity: 90, unit: "g" });
+    expect(of("a 30 g scoop", 1)).toMatchObject({ quantity: 30, unit: "g" });
+  });
+  it("doesn't read a nutrient amount as the food's weight", () => {
+    for (const phrase of ["shake with 25 g protein", "a 20g protein bar", "bar with 10 g of sugar, not much"]) {
+      const item = parsed("x", { phrase, quantity: 1, unit: "bar" });
+      expect(withStatedWeight(item)).toEqual(item);
+    }
+    expect(withStatedWeight(parsed("x", { phrase: "30 g protein powder", quantity: 1, unit: "scoop" })).quantity).toBe(30);
+    expect(withStatedWeight(parsed("x", { phrase: "150 g fat free yogurt", quantity: 1, unit: "cup" })).quantity).toBe(150);
+  });
+  it("still allows a small count of servings", () => {
+    const item = parsed("x", { phrase: "two servings", quantity: 2, unit: "serving" });
     expect(withStatedWeight(item)).toEqual(item);
   });
   it("leaves other amounts to the parser", () => {
@@ -295,11 +309,77 @@ describe("wrong units from the parser", () => {
     expect(withStatedWeight(glass)).toEqual(glass);
   });
   it("flags an amount too large to be likely, unless they said a weight", async () => {
-    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Yogurt")]) });
-    const huge = parsed("yogurt", { phrase: "lots of yogurt", quantity: 170, unit: "serving", grams_per_unit_estimate: 171 });
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Yogurt", 100, { portions: [{ label: "tub", grams: 900 }] })]) });
+    const huge = parsed("yogurt", { phrase: "5 tubs of yogurt", quantity: 5, unit: "tub" });
     expect((await run([huge], d)).meals[0].items[0].assumptions[0]).toMatch(/looks high/);
     const kilo = parsed("rice", { phrase: "3 kilos of rice", quantity: 3, unit: "kg" });
     expect((await run([kilo], d)).meals[0].items[0].assumptions).toEqual([]);
+  });
+});
+
+describe("no guessed portions", () => {
+  const beef = () => [usda("Beef, ground, raw", 250, { portions: [{ label: "serving", grams: 112 }] })];
+
+  it("leaves the amount empty when none was said, even if the food has a serving size", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => beef()) });
+    const { meals } = await run([parsed("ground beef", { quantity: null, unit: "serving" })], d);
+    expect(meals[0].items[0]).toMatchObject({ quantity: null, unit: "g", grams: null, needsAmount: true });
+  });
+
+  it("uses one label serving for a branded product when no amount was said", async () => {
+    const yogurt = usda("GREEK NONFAT YOGURT", 87, { brand: "GREAT VALUE", portions: [{ label: "serving", grams: 150 }, { label: "container", grams: 150 }] });
+    const d = deps({ brandedFoods: vi.fn(async () => [yogurt]) });
+    const item = (await run([parsed("greek yogurt", { brand: "Great Value", quantity: null, unit: "serving" })], d)).meals[0].items[0];
+    expect(item).toMatchObject({ quantity: 1, unit: "container", grams: 150 });
+    expect(item.needsAmount).toBeUndefined();
+    expect(item.assumptions).toContain("Assumed 1 container. Check amount");
+  });
+
+  it("falls back to the label's serving when it names no household size", async () => {
+    const bar = usda("PROTEIN BAR", 360, { brand: "Barebells", portions: [{ label: "serving", grams: 55 }] });
+    const d = deps({ brandedFoods: vi.fn(async () => [bar]) });
+    const item = (await run([parsed("protein bar", { brand: "Barebells", quantity: null, unit: "serving" })], d)).meals[0].items[0];
+    expect(item).toMatchObject({ quantity: 1, unit: "serving", grams: 55 });
+    expect(item.assumptions).toContain("Assumed 1 serving. Check amount");
+  });
+
+  it("leaves the amount empty for a unit with no known size", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Whey")]) });
+    const item = (await run([parsed("whey", { phrase: "one scoop of whey", quantity: 1, unit: "scoop" })], d)).meals[0].items[0];
+    expect(item.grams).toBeNull();
+    expect(item.assumptions).toContain("No known size for 1 scoop");
+  });
+
+  it("leaves a restaurant item empty without a count", async () => {
+    const found: RestaurantResult = { found: true, name: "Fries", chain: "McDonald's", url: "https://mcdonalds.com/fries", kcal: 320, protein_g: 5, carbs_g: 43, fat_g: 15, serving_grams: null, adjusted: false };
+    const d = deps({ lookupRestaurant: vi.fn(async () => found) });
+    const item = (await run([parsed("fries", { restaurant: "McDonald's", quantity: null, unit: "serving" })], d)).meals[0].items[0];
+    expect(item).toMatchObject({ quantity: null, unit: "serving", grams: null });
+  });
+});
+
+describe("named brands", () => {
+  const generic = usda("Yogurt, Greek, plain");
+  const chobani = usda("PLAIN GREEK YOGURT", 60, { brand: "Chobani" });
+  const yogurt = parsed("greek yogurt", { brand: "Chobani" });
+
+  it("skips a saved phrase and a last choice from another brand", async () => {
+    const d = deps({
+      alias: vi.fn(async () => ({ food: generic, defaultGrams: null })),
+      lastChoice: vi.fn(async () => generic),
+      brandedFoods: vi.fn(async () => [chobani]),
+    });
+    expect((await run([yogurt], d)).meals[0].items[0].food.brand).toBe("Chobani");
+  });
+
+  it("never offers another brand's product as theirs, and says when theirs wasn't found", async () => {
+    const d = deps({
+      brandedFoods: vi.fn(async () => [usda("SEA QUEST EGG HUNT", 100, { brand: "BEE" })]),
+      usdaCandidates: vi.fn(async () => [usda("Snacks, protein bar")]),
+    });
+    const item = (await run([parsed("protein bar", { brand: "Quest" })], d)).meals[0].items[0];
+    expect(item.food.name).toBe("Snacks, protein bar");
+    expect(item.assumptions[0]).toBe("Quest not found. Check food");
   });
 });
 
@@ -326,6 +406,18 @@ describe("meals", () => {
     const d = deps({ usdaCandidates: vi.fn(async () => [usda("Apple")]) });
     const { meals } = await run([parsed("apple")], d);
     expect(meals[0].mealType).toBe("breakfast");
+  });
+
+  it("uses the meal the person picked over the clock", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Apple")]) });
+    const { meals } = await resolveMeals({ meals: [{ when: "today", meal: null, items: [parsed("apple")] }] }, { ...context, mealType: "dinner" }, d);
+    expect(meals[0].mealType).toBe("dinner");
+  });
+
+  it("lets a meal named in the words win over the picked one", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Apple")]) });
+    const { meals } = await resolveMeals({ meals: [{ when: "today", meal: "lunch", items: [parsed("apple")] }] }, { ...context, mealType: "dinner" }, d);
+    expect(meals[0].mealType).toBe("lunch");
   });
 
   it("keeps what they said, and handles yesterday", async () => {

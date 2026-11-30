@@ -9,7 +9,7 @@ async function expectDesignRules(page: Page) {
     if (root.scrollHeight > window.innerHeight + 1) found.push(`page is ${root.scrollHeight}px tall in a ${window.innerHeight}px window`);
     if (root.scrollWidth > window.innerWidth + 1) found.push("page scrolls sideways");
     for (const el of document.querySelectorAll("main, main *, nav, nav *")) {
-      if (el.closest("svg") || el.closest("[aria-hidden]")) continue;
+      if (el.closest("svg") || el.closest("[aria-hidden]") || el.closest(".window-scroll")) continue;
       const box = el.getBoundingClientRect();
       if (box.height > 0 && box.bottom > window.innerHeight + 1) found.push(`${el.tagName} "${el.textContent?.slice(0, 30)}" is cut off at ${Math.round(box.bottom)}px`);
     }
@@ -28,6 +28,10 @@ const settled = (page: Page) =>
   expect.poll(() => page.evaluate(() => document.documentElement.getAnimations({ subtree: true }).length)).toBe(0);
 
 const EMAIL = logEmailFor("desktop");
+
+// Saving a setting stores the browser's time zone. The seeded meal is dated in
+// UTC, so any other zone moves it off "today" for part of the day.
+test.use({ timezoneId: "UTC" });
 
 test.beforeAll(() => {
   runSql(`
@@ -69,10 +73,11 @@ test("the sidebar replaces the tab bar and stays on every page", async ({ page }
 
 test("Today shows the numbers and meals beside the month", async ({ page }) => {
   const ring = (await page.getByText("kcal left", { exact: true }).boundingBox())!;
-  await expect(page.getByRole("region", { name: "Today's meals" }).getByRole("link", { name: /^Lunch/ })).toContainText(" kcal");
   const month = page.getByRole("region", { name: "This month" });
   await expect(month.locator("[aria-current=date]")).toHaveAttribute("aria-label", / kcal$/);
   expect((await month.boundingBox())!.x).toBeGreaterThan(ring.x);
+  await page.getByRole("button", { name: "See what you ate today" }).click();
+  await expect(page.getByRole("dialog", { name: "Today's food" }).getByRole("list", { name: "Food eaten" })).toContainText("112 kcal");
 });
 
 test("Me shows the menu beside the chosen setting", async ({ page }, info) => {
@@ -108,7 +113,6 @@ test("History shows the selected day beside the week", async ({ page }, info) =>
 
 test("logging a meal works from the sidebar", async ({ page }, info) => {
   await page.goto("/log");
-  await page.getByRole("button", { name: "Type instead" }).click();
   await page.getByLabel("What you ate").fill("Today I ate 60 grams of quick oats with 300 grams of milk and one scoop of whey protein.");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "Check your meal" })).toBeVisible();

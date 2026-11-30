@@ -16,30 +16,14 @@ const UNIT_ALIASES: Record<string, string> = {
   "fluid ounce": "fl oz", "fluid ounces": "fl oz",
 };
 
-/** Common sizes for vague amounts, used when a food has no portion of its own. */
-const TYPICAL_PORTIONS: Record<string, number> = {
-  scoop: 30,
-  handful: 30,
-  bowl: 250,
-  plate: 300,
-  glass: 240,
-  mug: 240,
-  slice: 30,
-  piece: 50,
-  serving: 100,
-  splash: 15,
-  drizzle: 7,
-  pinch: 1,
-};
-
-const FALLBACK_GRAMS = 100;
-const MAX_ESTIMATED_GRAMS = 2000;
-
 export type Portion = { label: string; grams: number };
 export type AmountFood = { densityGPerMl: number | null; portions: Portion[] };
-export type GramsResult = { grams: number; assumption: string | null };
+/** grams is null when nothing real says what the unit weighs. */
+export type GramsResult = { grams: number | null; assumption: string | null };
 
 const singular = (word: string) => word.replace(/(ches|shes|sses|xes)$/, (m) => m.slice(0, -2)).replace(/ies$/, "y").replace(/s$/, "");
+
+export const isWeightUnit = (unit: string) => normalizeUnit(unit) in WEIGHT_GRAMS;
 
 export function normalizeUnit(unit: string): string {
   const cleaned = unit.trim().toLowerCase().replace(/\.$/, "");
@@ -61,14 +45,11 @@ function findPortion(unit: string, portions: Portion[]): Portion | undefined {
 
 const round = (grams: number) => Math.round(grams * 10) / 10;
 
-export function toGrams(
-  quantity: number,
-  unit: string,
-  food: AmountFood,
-  savedGramsPerUnit: number | null = null,
-  /** The parser's estimate for this food, for when the database has no size. */
-  estimatedGramsPerUnit: number | null = null,
-): GramsResult {
+/**
+ * Only real sizes are used: a weight, a saved amount, or the food's own label or
+ * database sizes. Anything else is left for the person to fill in.
+ */
+export function toGrams(quantity: number, unit: string, food: AmountFood, savedGramsPerUnit: number | null = null): GramsResult {
   const normalized = normalizeUnit(unit);
 
   if (WEIGHT_GRAMS[normalized]) {
@@ -79,42 +60,23 @@ export function toGrams(
     return { grams: round(quantity * savedGramsPerUnit), assumption: null };
   }
 
-  const estimated = estimatedGramsPerUnit && estimatedGramsPerUnit > 0 && estimatedGramsPerUnit <= MAX_ESTIMATED_GRAMS ? estimatedGramsPerUnit : null;
-  const fromEstimate = (): GramsResult => ({
-    grams: round(quantity * estimated!),
-    assumption: `Assumed 1 ${singular(normalized)} is ${round(estimated!)} g`,
-  });
-
   if (VOLUME_ML[normalized]) {
-    const ml = quantity * VOLUME_ML[normalized];
     const exact = findPortion(normalized, food.portions);
     if (exact && singular(exact.label.toLowerCase()) === singular(normalized)) {
       return { grams: round(quantity * exact.grams), assumption: null };
     }
-    if (food.densityGPerMl) return { grams: round(ml * food.densityGPerMl), assumption: null };
-    if (estimated) return fromEstimate();
-    return { grams: round(ml), assumption: `Assumed 1 ${normalized} weighs about the same as water` };
+    if (food.densityGPerMl) return { grams: round(quantity * VOLUME_ML[normalized] * food.densityGPerMl), assumption: null };
+    return { grams: null, assumption: null };
   }
 
   const portion = findPortion(normalized, food.portions);
   if (portion) {
-    // A saved "serving" is the published or label weight, not a guess.
+    // A saved "serving" is the published or label weight.
     if (portion.label === "serving") return { grams: round(quantity * portion.grams), assumption: null };
     return { grams: round(quantity * portion.grams), assumption: `Assumed 1 ${normalized} is ${round(portion.grams)} g` };
   }
 
-  if (estimated) return fromEstimate();
-
-  const typical = TYPICAL_PORTIONS[singular(normalized)];
-  if (typical) {
-    return { grams: round(quantity * typical), assumption: `Assumed 1 ${singular(normalized)} is ${typical} g` };
-  }
-
-  // Counted items with no known size ("2 eggs" against a food without portions).
-  return {
-    grams: round(quantity * FALLBACK_GRAMS),
-    assumption: `Assumed ${FALLBACK_GRAMS} g each. Tap to change`,
-  };
+  return { grams: null, assumption: null };
 }
 
 export type Per100g = { kcal: number; protein: number; carbs: number; fat: number };

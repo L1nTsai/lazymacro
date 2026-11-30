@@ -32,9 +32,12 @@ export const draftItemSchema = z.object({
   phrase: z.string().max(500).nullable(),
   parsedFood: z.string().max(200).nullable(),
   dish: z.string().max(200).nullable(),
-  quantity: z.number().positive().max(100000),
+  /** null until the person enters an amount; it's never guessed. */
+  quantity: z.number().positive().max(100000).nullable(),
   unit: z.string().min(1).max(40),
-  grams: z.number().positive().max(100000),
+  grams: z.number().positive().max(100000).nullable(),
+  /** Keeps the amount box on the review screen while they type in it. */
+  needsAmount: z.boolean().optional(),
   food: draftFoodSchema,
   adjusted: z.boolean(),
   corrected: z.boolean(),

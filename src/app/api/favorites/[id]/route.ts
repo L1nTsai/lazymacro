@@ -2,10 +2,11 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { badRequest } from "@/lib/logging/api";
 import { relog } from "@/lib/logging/relog";
+import { mealTypeSchema } from "@/lib/logging/types";
 import { createClient, getUserId } from "@/lib/supabase/server";
 
 const id = z.string().uuid();
-const body = z.object({ clientId: z.string().uuid() });
+const body = z.object({ clientId: z.string().uuid(), mealType: mealTypeSchema.optional() });
 type Context = { params: Promise<{ id: string }> };
 
 /** Logs a favorite in one tap. */
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest, { params }: Context) {
     if (error) throw error;
     if (items.length === 0) return NextResponse.json({ error: "That favorite no longer exists." }, { status: 404 });
 
-    await relog(supabase, { clientId: parsed.data.clientId, timezone: profile.timezone, items });
+    await relog(supabase, { clientId: parsed.data.clientId, timezone: profile.timezone, items, mealType: parsed.data.mealType });
     return NextResponse.json({ logged: items.length });
   } catch (error) {
     console.error("favorite_log_failed", { message: error instanceof Error ? error.message : "unknown" });

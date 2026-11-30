@@ -1,3 +1,4 @@
+import { brandMatches } from "./brand";
 import type { DraftFood } from "./types";
 import type { createClient } from "../supabase/server";
 
@@ -63,7 +64,9 @@ export async function searchFoods(supabase: Client, query: string, limit: number
 }
 
 const BRANDED_TIMEOUT_MS = 3000;
-const BRANDED_RESULTS = 10;
+// USDA ranks by any word, so the named brand can sit far down the list.
+const BRANDED_FETCHED = 50;
+const BRANDED_RESULTS = 15;
 const NUTRIENT = { kcal: 1008, protein: 1003, carbs: 1005, fat: 1004 };
 const GRAM_UNITS = new Set(["g", "grm", "gram", "grams"]);
 const ML_UNITS = new Set(["ml", "mlt", "milliliter", "milliliters"]);
@@ -134,14 +137,14 @@ function newestPerBarcode(foods: BrandedFood[]): BrandedFood[] {
 }
 
 /** USDA's branded foods, over its API. Optional: it needs a free data.gov key. */
-export async function searchBrandedFoods(query: string, fetcher: typeof fetch = fetch): Promise<DraftFood[]> {
+export async function searchBrandedFoods(query: string, fetcher: typeof fetch = fetch, brand: string | null = null): Promise<DraftFood[]> {
   const key = process.env.USDA_API_KEY;
   if (!key) return [];
   const url = new URL("https://api.nal.usda.gov/fdc/v1/foods/search");
   url.searchParams.set("api_key", key);
   url.searchParams.set("query", query);
   url.searchParams.set("dataType", "Branded");
-  url.searchParams.set("pageSize", String(BRANDED_RESULTS));
+  url.searchParams.set("pageSize", String(BRANDED_FETCHED));
 
   try {
     const response = await fetcher(url, { signal: AbortSignal.timeout(BRANDED_TIMEOUT_MS) });
@@ -150,7 +153,7 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
       return [];
     }
     const body = (await response.json()) as { foods?: BrandedFood[] };
-    return newestPerBarcode(body.foods ?? []).flatMap((food) => {
+    const found = newestPerBarcode(body.foods ?? []).flatMap((food) => {
       const value = (id: number) => food.foodNutrients?.find((n) => n.nutrientId === id)?.value;
       const kcal = value(NUTRIENT.kcal);
       const protein = value(NUTRIENT.protein);
@@ -174,6 +177,9 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
         },
       ];
     });
+    // The named brand's products go first; the sort keeps USDA's order otherwise.
+    if (brand) found.sort((a, b) => Number(brandMatches(b, brand)) - Number(brandMatches(a, brand)));
+    return found.slice(0, BRANDED_RESULTS);
   } catch (error) {
     console.error("usda_branded_failed", { message: error instanceof Error ? error.message : "unknown" });
     return [];
