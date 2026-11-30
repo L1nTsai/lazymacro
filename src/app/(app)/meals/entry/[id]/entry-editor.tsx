@@ -14,7 +14,7 @@ export function EntryEditor({ id, back, initial }: { id: string; back: string; i
   const [food, setFood] = useState(initial.food);
   const [quantityText, setQuantityText] = useState(String(initial.quantity));
   const [unit, setUnit] = useState(initial.unit);
-  const [grams, setGrams] = useState(initial.grams);
+  const [grams, setGrams] = useState<number | null>(initial.grams);
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -25,7 +25,7 @@ export function EntryEditor({ id, back, initial }: { id: string; back: string; i
     setQuantityText(nextQuantity);
     setUnit(nextUnit);
     const value = Number(nextQuantity);
-    if (value > 0) setGrams(recalculate(nextFood, value, nextUnit, nextFood === initial.food ? perUnit(nextUnit) : null).grams);
+    setGrams(value > 0 ? recalculate(nextFood, value, nextUnit, nextFood === initial.food ? perUnit(nextUnit) : null).grams : null);
   };
 
   const leave = () => {
@@ -65,7 +65,9 @@ export function EntryEditor({ id, back, initial }: { id: string; back: string; i
           onPick={(picked) => {
             setFood(picked);
             setChoosing(false);
-            change(quantityText, unit, picked);
+            // If the new food has no size for this unit, ask for the amount again.
+            const sized = recalculate(picked, Number(quantityText), unit, null).grams !== null;
+            change(sized ? quantityText : "", sized ? unit : "g", picked);
           }}
         />
       ) : (
@@ -77,7 +79,7 @@ export function EntryEditor({ id, back, initial }: { id: string; back: string; i
             <Button type="button" variant="secondary" onClick={() => setChoosing(true)}>Change food</Button>
             <Button type="button" variant="danger" disabled={busy} onClick={() => send("DELETE")}>Remove</Button>
           </div>
-          <Button type="button" className="w-full shrink-0" disabled={busy || !(Number(quantityText) > 0)} onClick={() => send("PATCH")}>Save</Button>
+          <Button type="button" className="w-full shrink-0" disabled={busy || grams === null} onClick={() => send("PATCH")}>Save</Button>
         </div>
       )}
     </SubPage>

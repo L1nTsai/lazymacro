@@ -5,11 +5,12 @@ import { localDate } from "@/lib/date";
 import { aiErrorResponse, badRequest } from "@/lib/logging/api";
 import { hourIn } from "@/lib/logging/clock";
 import { limitReached } from "@/lib/logging/limit";
+import { mealTypeSchema } from "@/lib/logging/types";
 import { parseContext, resolveDeps } from "@/lib/logging/deps";
 import { resolveMeals } from "@/lib/logging/resolve";
 import { createClient, getUserId } from "@/lib/supabase/server";
 
-const body = z.object({ text: z.string().trim().min(1).max(2000), source: z.enum(["voice", "text"]) });
+const body = z.object({ text: z.string().trim().min(1).max(2000), source: z.enum(["voice", "text"]), mealType: mealTypeSchema.optional() });
 
 export async function POST(request: NextRequest) {
   const userId = await getUserId();
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest) {
 
   const parsedBody = body.safeParse(await request.json().catch(() => null));
   if (!parsedBody.success) return badRequest("Describe what you ate in up to 2,000 characters.");
-  const { text, source } = parsedBody.data;
+  const { text, source, mealType } = parsedBody.data;
 
   try {
     const supabase = await createClient();
@@ -35,7 +36,7 @@ export async function POST(request: NextRequest) {
     });
     const result = await resolveMeals(
       parsed,
-      { today: localDate(profile.timezone, now), hour: hourIn(profile.timezone, now), source, transcript: text },
+      { today: localDate(profile.timezone, now), hour: hourIn(profile.timezone, now), source, transcript: text, mealType },
       resolveDeps(supabase, userId),
     );
     return NextResponse.json(result);

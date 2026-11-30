@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Estimate, ParsedItem, ParsedMeals, RestaurantResult } from "../ai/schemas";
 import { addDays, mealFromHour, type MealType } from "./clock";
-import { servingToPer100g, toGrams } from "./amounts";
+import { isWeightUnit, servingToPer100g, toGrams } from "./amounts";
+import { brandMatches } from "./brand";
 import type { DraftFood, DraftItem, DraftMeal } from "./types";
 
 /** Everything resolving needs from the outside world, so tests can supply it. */
@@ -11,14 +12,15 @@ export type ResolveDeps = {
   savedFoods(query: string): Promise<DraftFood[]>;
   /** Should already include any broader search; see withBroaderSearch. */
   usdaCandidates(query: string): Promise<DraftFood[]>;
-  brandedFoods(query: string): Promise<DraftFood[]>;
+  brandedFoods(query: string, brand?: string | null): Promise<DraftFood[]>;
   pickFoods(items: { phrase: string; food: string; candidates: string[] }[]): Promise<(number | null)[]>;
   lookupRestaurant(item: { phrase: string; chain: string; modifications: string[] }): Promise<RestaurantResult | null>;
-  buildDish(phrase: string): Promise<{ food: string; grams: number }[]>;
+  buildDish(phrase: string): Promise<{ food: string }[]>;
   estimateFood(phrase: string): Promise<Estimate>;
 };
 
-export type ResolveContext = { today: string; hour: number; source: "voice" | "text"; transcript: string };
+/** mealType is the one the person picked; a meal named in their words still wins. */
+export type ResolveContext = { today: string; hour: number; source: "voice" | "text"; transcript: string; mealType?: MealType };
 
 const normalize = (text: string) => text.trim().toLowerCase();
 
@@ -44,41 +46,88 @@ export async function withBroaderSearch(query: string, search: (q: string) => Pr
   });
 }
 
-const SPOKEN_MEASURE = /(\d+(?:\.\d+)?)\s*(kilograms?|kilos?|kg|grams?|gr|g|ounces?|oz|pounds?|lbs?|lb|milliliters?|millilitres?|mils?|mls?|ml|liters?|litres?|l)\b/i;
+const SPOKEN_MEASURE = /(\d+(?:\.\d+)?)\s*(kilograms?|kilos?|kg|grams?|gr|g|ounces?|oz|pounds?|lbs?|lb|milliliters?|millilitres?|mils?|mls?|ml|liters?|litres?|l)\b/gi;
 const MEASURED_UNITS = /^(g|gr|grams?|kg|kilos?|kilograms?|oz|ounces?|lb|lbs|pounds?|ml|mls?|mils?|milliliters?|millilitres?|l|liters?|litres?)$/i;
 const LARGEST_LIKELY_GRAMS = 2000;
 const LARGEST_LIKELY_COUNT = 20;
 
+/** "25 g protein" or "30g protein bar" says what's in it, not what it weighs. */
+const NUTRIENT_AFTER = /^\s*(?:of\s+)?(?:protein|carbs?|carbohydrates?|fat|sugars?|fib(?:er|re))(?=\s*$|\s*[,.;)]|\s+(?:bar|shake|drink|per|in|each)\b)/i;
+const COUNT_WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+/** The count in "two 30 g scoops" or "2 x 150 g". */
+const COUNT_BEFORE = new RegExp(`(?:^|\\s)(\\d{1,2}|${Object.keys(COUNT_WORDS).join("|")})\\s*(?:x|×|\\s)\\s*$`, "i");
+const SOUNDS_COUNTED = new RegExp(`\\d|\\b(?:a|an|one|half|quarter|third|couple|dozen|single|double|triple|servings?|${Object.keys(COUNT_WORDS).join("|")})\\b`, "i");
+
+function statedWeight(item: ParsedItem): { quantity: number; unit: string } | null {
+  for (const match of item.phrase.matchAll(SPOKEN_MEASURE)) {
+    const after = item.phrase.slice(match.index + match[0].length);
+    if (NUTRIENT_AFTER.test(after)) continue;
+    const counted = COUNT_BEFORE.exec(item.phrase.slice(0, match.index))?.[1].toLowerCase();
+    let count = counted ? (COUNT_WORDS[counted] ?? Number(counted)) : 1;
+    if (/\beach\b/i.test(after) && item.quantity !== null && item.quantity <= LARGEST_LIKELY_COUNT) count = item.quantity;
+    return { quantity: Math.round(Number(match[1]) * count * 100) / 100, unit: match[2].toLowerCase() };
+  }
+  return null;
+}
+
 /**
- * The parser occasionally returns the wrong unit. A weight or volume stated in
- * digits is unambiguous, so it overrides the parser rather than trusting it.
+ * The parser occasionally returns the wrong amount. A weight or volume stated in
+ * digits is unambiguous, so it overrides the parser. An amount nobody said is
+ * removed, so the person fills it in.
  */
 export function withStatedWeight(item: ParsedItem): ParsedItem {
-  if (MEASURED_UNITS.test(item.unit.trim())) return { ...item, grams_per_unit_estimate: null };
-  const stated = SPOKEN_MEASURE.exec(item.phrase);
-  if (stated) return { ...item, quantity: Number(stated[1]), unit: stated[2].toLowerCase(), grams_per_unit_estimate: null };
-  // The same large number as both amount and size means the parser put a total
-  // weight in both fields; multiplying them gave 300 g of milk as 90,000 g.
-  if (item.quantity !== null && item.quantity > LARGEST_LIKELY_COUNT && item.quantity === item.grams_per_unit_estimate) {
-    return { ...item, unit: "g", grams_per_unit_estimate: null };
-  }
+  if (MEASURED_UNITS.test(item.unit.trim())) return item;
+  const stated = statedWeight(item);
+  if (stated) return { ...item, ...stated };
+  if (item.unit.trim().toLowerCase() !== "serving" || item.quantity === null) return item;
+  // "Serving" is the parser's word for no amount. A large number of them is a
+  // total weight with its unit lost, and words with no count never gave one.
+  if (item.quantity > LARGEST_LIKELY_COUNT || !SOUNDS_COUNTED.test(item.phrase)) return { ...item, quantity: null };
   return item;
+}
+
+type Amount = { quantity: number | null; unit: string; grams: number | null; assumption: string | null };
+
+/** An amount for the person to fill in, in grams unless the food only counts servings. */
+const blank = (unit = "g", assumption: string | null = null): Amount => ({ quantity: null, unit, grams: null, assumption });
+
+/**
+ * A packaged product's label serving, in its own words ("1 container") when the
+ * label gives them. Only branded foods count: their portions come from the label.
+ */
+function labelServing(food: DraftFood): { label: string; grams: number } | null {
+  if (!food.brand) return null;
+  const serving = food.portions.find((p) => p.label === "serving");
+  if (!serving) return null;
+  return food.portions.find((p) => p.label !== "serving") ?? serving;
+}
+
+function amountFor(parsed: ParsedItem, food: DraftFood, savedGrams: number | null): Amount {
+  const { quantity, unit } = parsed;
+  // With no amount said, an amount they saved fills it, then a packaged
+  // product's label serving. Anything else is left for them to fill in.
+  if (quantity === null) {
+    if (savedGrams) return { quantity: 1, unit, grams: savedGrams, assumption: null };
+    const label = labelServing(food);
+    if (label) return { quantity: 1, unit: label.label, grams: label.grams, assumption: `Assumed 1 ${label.label}. Check amount` };
+    return blank();
+  }
+  const { grams, assumption } = toGrams(quantity, unit, food, savedGrams);
+  if (grams !== null) return { quantity, unit, grams, assumption };
+  return blank("g", unit.trim().toLowerCase() === "serving" ? null : `No known size for 1 ${unit}`);
 }
 
 function itemFrom(
   parsed: ParsedItem,
   food: DraftFood,
-  options: { defaultGrams?: number | null; assumptions?: string[]; adjusted?: boolean; quantity?: number; unit?: string; grams?: number; dish?: string | null } = {},
+  options: { defaultGrams?: number | null; assumptions?: string[]; adjusted?: boolean; amount?: Amount; dish?: string | null } = {},
 ): DraftItem {
-  const quantity = options.quantity ?? parsed.quantity ?? 1;
-  const unit = options.unit ?? parsed.unit;
-  const { grams, assumption } =
-    options.grams !== undefined
-      ? { grams: options.grams, assumption: null }
-      : toGrams(quantity, unit, food, options.defaultGrams ?? null, parsed.grams_per_unit_estimate);
+  const { quantity, unit, grams, assumption } = options.amount ?? amountFor(parsed, food, options.defaultGrams ?? null);
   const assumptions = [...(options.assumptions ?? parsed.assumptions)];
   if (assumption) assumptions.push(assumption);
-  if (grams > LARGEST_LIKELY_GRAMS && !MEASURED_UNITS.test(unit.trim())) assumptions.unshift(`${Math.round(grams)} g looks high. Check this amount`);
+  // A generic stand-in for a named brand is never passed off as the brand.
+  if (parsed.brand && !brandMatches(food, parsed.brand)) assumptions.unshift(`${parsed.brand} not found. Check food`);
+  if (grams !== null && grams > LARGEST_LIKELY_GRAMS && !MEASURED_UNITS.test(unit.trim())) assumptions.unshift(`${Math.round(grams)} g looks high. Check this amount`);
   return {
     key: randomUUID(),
     phrase: parsed.phrase,
@@ -87,6 +136,7 @@ function itemFrom(
     quantity,
     unit,
     grams,
+    ...(grams === null ? { needsAmount: true } : {}),
     food,
     adjusted: options.adjusted ?? false,
     corrected: false,
@@ -121,18 +171,26 @@ function restaurantItem(parsed: ParsedItem, found: RestaurantResult): DraftItem 
     ...notInDatabase(name, found.chain ?? parsed.restaurant, "verified", found.url, "restaurant", per100g),
     portions: [{ label: "serving", grams }],
   };
-  const quantity = parsed.quantity ?? 1;
   return itemFrom(parsed, food, {
     adjusted: found.adjusted,
-    quantity,
-    unit: "serving",
-    grams: Math.round(quantity * grams * 10) / 10,
+    amount: restaurantAmount(parsed, grams, Boolean(found.serving_grams && found.serving_grams === grams)),
     assumptions: found.adjusted ? ["Adjusted for your order changes"] : [],
   });
 }
 
+/** Counts are the chain's servings. A weight only works if the chain publishes one. */
+function restaurantAmount(parsed: ParsedItem, servingGrams: number, weightPublished: boolean): Amount {
+  if (parsed.quantity === null) return blank("serving");
+  if (isWeightUnit(parsed.unit)) {
+    if (!weightPublished) return blank("serving", "Serving weight isn't published");
+    const { grams } = toGrams(parsed.quantity, parsed.unit, { densityGPerMl: null, portions: [] });
+    return { quantity: parsed.quantity, unit: parsed.unit, grams, assumption: null };
+  }
+  return { quantity: parsed.quantity, unit: "serving", grams: Math.round(parsed.quantity * servingGrams * 10) / 10, assumption: null };
+}
+
 async function buildFromIngredients(parsed: ParsedItem, deps: ResolveDeps): Promise<DraftItem[] | null> {
-  let parts: { food: string; grams: number }[];
+  let parts: { food: string }[];
   try {
     parts = await deps.buildDish(parsed.phrase);
   } catch {
@@ -152,17 +210,11 @@ async function buildFromIngredients(parsed: ParsedItem, deps: ResolveDeps): Prom
   }
   if (picks.some((pick) => pick === null)) return null;
 
-  const servings = parsed.quantity ?? 1;
   return parts.map((part, i) => {
     const food = candidates[i][picks[i]!];
-    const partial = { ...parsed, phrase: part.food, food: part.food, assumptions: [] };
-    return itemFrom(partial, { ...food, trust: "estimated" }, {
-      quantity: Math.round(part.grams * servings * 10) / 10,
-      unit: "g",
-      grams: Math.round(part.grams * servings * 10) / 10,
-      dish: parsed.food,
-      assumptions: [`Estimated part of ${parsed.food}`],
-    });
+    const partial = { ...parsed, phrase: part.food, food: part.food, brand: null, assumptions: [] };
+    // The ingredients are a suggestion; how much of each is theirs to say.
+    return itemFrom(partial, { ...food, trust: "estimated" }, { amount: blank(), dish: parsed.food, assumptions: [`Part of ${parsed.food}`] });
   });
 }
 
@@ -177,49 +229,86 @@ async function roughEstimate(parsed: ParsedItem, deps: ResolveDeps): Promise<Dra
   if (values.some((n) => !Number.isFinite(n) || n < 0) || estimate.kcal_per_100g > 1000 || estimate.protein_per_100g > 100 || estimate.carbs_per_100g > 100 || estimate.fat_per_100g > 100) {
     return null;
   }
-  const food: DraftFood = {
-    ...notInDatabase(parsed.food, parsed.brand, "rough", null, "custom", {
-      kcal: estimate.kcal_per_100g,
-      protein: estimate.protein_per_100g,
-      carbs: estimate.carbs_per_100g,
-      fat: estimate.fat_per_100g,
-    }),
-    portions: [{ label: "serving", grams: estimate.grams_per_serving }],
-  };
-  const sized = parsed.quantity === null || normalize(parsed.unit) === "serving";
-  return itemFrom(parsed, food, {
-    ...(sized ? { grams: Math.round((parsed.quantity ?? 1) * estimate.grams_per_serving), quantity: parsed.quantity ?? 1, unit: "serving" } : {}),
-    assumptions: [...parsed.assumptions, "AI estimate, not from a database"],
+  const food: DraftFood = notInDatabase(parsed.food, parsed.brand, "rough", null, "custom", {
+    kcal: estimate.kcal_per_100g,
+    protein: estimate.protein_per_100g,
+    carbs: estimate.carbs_per_100g,
+    fat: estimate.fat_per_100g,
   });
+  return itemFrom(parsed, food, { assumptions: [...parsed.assumptions, "AI estimate, not from a database"] });
 }
 
 /**
- * The approved order: aliases and saved foods, USDA, USDA branded, the chain's
- * official page, built from ingredients, and an AI estimate only as a last resort.
+ * What the matcher reads for each option. USDA's branded names are often just
+ * "GREEK NONFAT YOGURT", so without the brand and the label size the options
+ * look the same.
+ */
+export function candidateLabel(food: DraftFood): string {
+  const name = food.brand && !normalize(food.name).includes(normalize(food.brand)) ? `${food.brand} · ${food.name}` : food.name;
+  const serving = food.portions.find((portion) => portion.label === "serving");
+  if (!serving) return name;
+  // Named only when the serving is exactly one of it, such as "1 bar".
+  const household = food.portions.find((portion) => portion.label !== "serving" && portion.grams === serving.grams);
+  const size = `${serving.grams} ${food.densityGPerMl === 1 ? "ml" : "g"}`;
+  return `${name} (${household ? `1 ${household.label}, ${size}` : `serving ${size}`})`;
+}
+
+type Pick = { index: number; candidates: DraftFood[]; branded?: boolean };
+
+/** One AI call chooses among database entries for all the items given. */
+async function pickAll(needsPick: Pick[], items: ParsedItem[], deps: ResolveDeps): Promise<(number | null)[]> {
+  if (needsPick.length === 0) return [];
+  try {
+    return await deps.pickFoods(
+      needsPick.map(({ index, candidates }) => ({ phrase: items[index].phrase, food: items[index].food, candidates: candidates.map(candidateLabel) })),
+    );
+  } catch {
+    // Still from the database, so show the top match and let the person check it.
+    for (const { index } of needsPick) items[index] = { ...items[index], assumptions: [...items[index].assumptions, "Best match. Tap to check"] };
+    return needsPick.map(() => 0);
+  }
+}
+
+const brandedQuery = (parsed: ParsedItem) => (parsed.brand && !normalize(parsed.food).includes(normalize(parsed.brand)) ? `${parsed.brand} ${parsed.food}` : parsed.food);
+
+/**
+ * The approved order: aliases and saved foods, the chain's official page, then
+ * USDA branded before generic USDA when a brand was named (generic first when
+ * not), built from ingredients, and an AI estimate only as a last resort.
  */
 async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promise<DraftItem[][]> {
   const items = parsedItems.map(withStatedWeight);
   const results: (DraftItem[] | null)[] = items.map(() => null);
-  const needsPick: { index: number; candidates: DraftFood[] }[] = [];
+  const needsPick: Pick[] = [];
+  const triedBranded = new Set<number>();
+  const savedFor = new Map<number, DraftFood[]>();
+
+  /** Only the named brand's products count as that brand. */
+  const brandedFor = async (parsed: ParsedItem) =>
+    (await deps.brandedFoods(brandedQuery(parsed), parsed.brand)).filter((food) => !parsed.brand || brandMatches(food, parsed.brand));
+  const genericCandidates = async (index: number) => [...(savedFor.get(index) ?? []), ...(await deps.usdaCandidates(items[index].food))];
 
   await Promise.all(
     items.map(async (parsed, index) => {
       const key = normalize(parsed.food);
 
+      // A saved phrase or an earlier choice can't override a brand they named.
+      const rightBrand = (food: DraftFood) => !parsed.brand || brandMatches(food, parsed.brand);
+
       const alias = (await deps.alias(key)) ?? (await deps.alias(normalize(parsed.phrase)));
-      if (alias) {
+      if (alias && rightBrand(alias.food)) {
         results[index] = [itemFrom(parsed, alias.food, { defaultGrams: alias.defaultGrams, assumptions: [] })];
         return;
       }
 
       const last = await deps.lastChoice(key);
-      if (last) {
+      if (last && rightBrand(last)) {
         results[index] = [itemFrom(parsed, last, { assumptions: parsed.assumptions.length ? ["Used your last choice"] : [] })];
         return;
       }
 
       const saved = await deps.savedFoods(parsed.brand ? `${parsed.food} ${parsed.brand}` : parsed.food);
-      const exact = saved.find((food) => normalize(food.name) === key);
+      const exact = saved.find((food) => normalize(food.name) === key && rightBrand(food));
       if (exact) {
         results[index] = [itemFrom(parsed, exact)];
         return;
@@ -235,26 +324,39 @@ async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promi
         }
       }
 
-      const usda = await deps.usdaCandidates(parsed.food);
-      const candidates = [...saved, ...usda];
+      savedFor.set(index, saved);
+
+      // A named brand means the label's numbers, not a generic stand-in.
+      if (parsed.brand) {
+        triedBranded.add(index);
+        const branded = await brandedFor(parsed);
+        if (branded.length > 0) {
+          needsPick.push({ index, candidates: branded, branded: true });
+          return;
+        }
+      }
+
+      const candidates = await genericCandidates(index);
       if (candidates.length > 0) needsPick.push({ index, candidates });
     }),
   );
 
-  // One AI call chooses among database entries for all items at once.
-  if (needsPick.length > 0) {
-    let picks: (number | null)[];
-    try {
-      picks = await deps.pickFoods(
-        needsPick.map(({ index, candidates }) => ({ phrase: items[index].phrase, food: items[index].food, candidates: candidates.map((c) => c.name) })),
-      );
-    } catch {
-      // Still from the database, so show the top match and let the person check it.
-      picks = needsPick.map(() => 0);
-      for (const { index } of needsPick) items[index] = { ...items[index], assumptions: [...items[index].assumptions, "Best match. Tap to check"] };
-    }
-    needsPick.forEach(({ index, candidates }, i) => {
-      const pick = picks[i];
+  const picks = await pickAll(needsPick, items, deps);
+  const brandedMisses: number[] = [];
+  needsPick.forEach(({ index, candidates, branded }, i) => {
+    const pick = picks[i];
+    if (pick !== null) results[index] = [itemFrom(items[index], candidates[pick])];
+    else if (branded) brandedMisses.push(index);
+  });
+
+  // No branded product was the one they named, so try the generic foods.
+  if (brandedMisses.length > 0) {
+    const fallback = (await Promise.all(brandedMisses.map(async (index) => ({ index, candidates: await genericCandidates(index) })))).filter(
+      (pick) => pick.candidates.length > 0,
+    );
+    const second = await pickAll(fallback, items, deps);
+    fallback.forEach(({ index, candidates }, i) => {
+      const pick = second[i];
       if (pick !== null) results[index] = [itemFrom(items[index], candidates[pick])];
     });
   }
@@ -263,11 +365,11 @@ async function resolveItems(parsedItems: ParsedItem[], deps: ResolveDeps): Promi
     items.map(async (parsed, index) => {
       if (results[index]) return;
 
-      const branded = await deps.brandedFoods(parsed.brand ? `${parsed.brand} ${parsed.food}` : parsed.food);
+      const branded = triedBranded.has(index) ? [] : await brandedFor(parsed);
       if (branded.length > 0) {
         let pick: number | null = null;
         try {
-          [pick] = await deps.pickFoods([{ phrase: parsed.phrase, food: parsed.food, candidates: branded.map((f) => f.name) }]);
+          [pick] = await deps.pickFoods([{ phrase: parsed.phrase, food: parsed.food, candidates: branded.map(candidateLabel) }]);
         } catch {
           pick = null;
         }
@@ -302,7 +404,7 @@ export async function resolveMeals(parsed: ParsedMeals, context: ResolveContext,
     });
     const items = resolved.flat();
     if (items.length === 0) continue;
-    const mealType: MealType = meal.meal ?? mealFromHour(context.hour);
+    const mealType: MealType = meal.meal ?? context.mealType ?? mealFromHour(context.hour);
     meals.push({
       clientId: randomUUID(),
       eatenOn: meal.when === "yesterday" ? addDays(context.today, -1) : context.today,

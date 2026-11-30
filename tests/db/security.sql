@@ -331,6 +331,38 @@ select pg_temp.assert((select approved from public.signup_approvals where user_i
 delete from auth.users where id in ('00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d2', '00000000-0000-4000-8000-0000000000d3');
 select pg_temp.assert((select count(*) from app_private.developers) = 1, 'deleting an account removes developer access');
 
+-- Fridge items are private, need exactly one amount, and may have no matched food.
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
+insert into public.inventory_items (user_id, name, shape, location, pieces)
+values ('00000000-0000-4000-8000-00000000000a', 'Eggs', 'eggs', 'fridge', 6);
+select pg_temp.assert((select count(*) from public.inventory_items) = 1, 'a person sees their fridge');
+do $$
+begin
+  begin
+    insert into public.inventory_items (user_id, name, shape, location, pieces, level)
+    values ('00000000-0000-4000-8000-00000000000a', 'Milk', 'carton', 'fridge', 1, 'full');
+    raise exception 'FAILED: an item took two amounts';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.inventory_items (user_id, name, shape, location, level)
+    values ('00000000-0000-4000-8000-00000000000b', 'Milk', 'carton', 'fridge', 'full');
+    raise exception 'FAILED: a person added to another fridge';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+do $$
+begin
+  for i in 1..5 loop
+    if public.use_ai_call('fridge') <> 5 - i then raise exception 'FAILED: fridge limit count at %', i; end if;
+  end loop;
+  if public.use_ai_call('fridge') <> -1 then raise exception 'FAILED: 6th fridge call was allowed'; end if;
+end $$;
+reset role;
+select pg_temp.act_as('00000000-0000-4000-8000-00000000000b');
+select pg_temp.assert((select count(*) from public.inventory_items) = 0, 'a person cannot see another fridge');
+reset role;
+
 -- Deleting an account removes every personal row.
 reset role;
 select pg_temp.act_as('00000000-0000-4000-8000-00000000000a');
@@ -339,6 +371,7 @@ reset role;
 select pg_temp.assert((select count(*) from auth.users where id = '00000000-0000-4000-8000-00000000000a') = 0, 'account removed');
 select pg_temp.assert((select count(*) from public.profiles where user_id = '00000000-0000-4000-8000-00000000000a') = 0, 'profile removed');
 select pg_temp.assert((select count(*) from public.meals where user_id = '00000000-0000-4000-8000-00000000000a') = 0, 'meals removed');
+select pg_temp.assert((select count(*) from public.inventory_items where user_id = '00000000-0000-4000-8000-00000000000a') = 0, 'fridge removed');
 
 rollback;
 select 'all security checks passed' as result;

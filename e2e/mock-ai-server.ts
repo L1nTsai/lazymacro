@@ -5,7 +5,7 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-const stats = { parse: 0, pick: 0, dish: 0, estimate: 0, restaurant: 0, uploads: 0, deletes: 0, transcribes: 0, unknown: [] as string[] };
+const stats = { parse: 0, pick: 0, dish: 0, estimate: 0, restaurant: 0, uploads: 0, deletes: 0, transcribes: 0, groceries: 0, photos: 0, unknown: [] as string[] };
 
 const item = (phrase: string, food: string, quantity: number | null, unit: string, assumptions: string[] = [], extra: object = {}) => ({
   phrase,
@@ -13,7 +13,6 @@ const item = (phrase: string, food: string, quantity: number | null, unit: strin
   brand: null,
   quantity,
   unit,
-  grams_per_unit_estimate: null,
   restaurant: null,
   modifications: [],
   assumptions,
@@ -32,7 +31,7 @@ function parseMeal(text: string) {
       ],
     };
   }
-  if (t.includes("deluxe")) return { meals: [meal([item("deluxe sandwich", "e2e deluxe sandwich", 1, "serving", [], { restaurant: "Chick-fil-A" })])] };
+  if (t.includes("deluxe")) return { meals: [meal([item("a deluxe sandwich", "e2e deluxe sandwich", 1, "serving", [], { restaurant: "Chick-fil-A" })])] };
   if (t.includes("curry")) return { meals: [meal([item("local curry", "e2e local curry", 1, "serving")])] };
   if (t.includes("mystery")) return { meals: [meal([item("mystery snack", "e2e mystery snack", null, "serving")])] };
   if (t.includes("just milk")) return { meals: [meal([item("milk", "milk", 200, "g", ["Fat % not stated"])])] };
@@ -46,6 +45,34 @@ function parseMeal(text: string) {
     ],
   };
 }
+
+const grocery = (name: string, food: string, shape: string, location: string, count: number | null = null, grams: number | null = null) => ({
+  name,
+  food,
+  brand: null,
+  shape,
+  location,
+  count,
+  grams,
+});
+
+const HAUL = [
+  grocery("Whole milk", "milk", "carton", "fridge"),
+  grocery("Eggs", "e2e eggs", "eggs", "fridge", 12),
+  grocery("Chicken breast", "chicken breast", "meat", "fridge", null, 907),
+  grocery("Rice", "rice", "box", "pantry"),
+];
+
+/** A photo with enough on it that shelves have to show "+N". */
+const BIG_HAUL = [
+  ...HAUL,
+  ...["Apples", "Pears", "Limes", "Carrots", "Onions", "Peppers", "Kale", "Plums"].map((name) => grocery(name, `e2e ${name}`, "produce", "fridge", 3)),
+  ...["Cola", "Water", "Soy sauce", "Olive oil"].map((name) => grocery(name, `e2e ${name}`, "bottle", "fridge")),
+  ...["Salsa", "Jam", "Pesto"].map((name) => grocery(name, `e2e ${name}`, "jar", "fridge")),
+  grocery("Frozen peas", "e2e peas", "bag", "freezer"),
+  grocery("Greek yogurt", "e2e yogurt", "tub", "fridge", 2),
+  grocery("Leftover soup", "e2e soup", "can", "fridge"),
+];
 
 function pick(user: string) {
   const prefer: Record<string, RegExp> = {
@@ -87,17 +114,26 @@ function claude(body: { system?: string; messages: { content: string }[] }) {
     stats.parse++;
     return json(parseMeal(user));
   }
+  if (system.startsWith("You list the groceries")) {
+    // A photo arrives as blocks rather than a string.
+    if (Array.isArray(body.messages[0].content)) {
+      stats.photos++;
+      return json({ items: BIG_HAUL });
+    }
+    stats.groceries++;
+    return json({ items: user.includes("no food here") ? [] : HAUL });
+  }
   if (system.startsWith("You match")) {
     stats.pick++;
     return json(pick(user));
   }
   if (system.startsWith("You split")) {
     stats.dish++;
-    return json({ parts: user.includes("curry") ? [{ food: "rice", grams: 200 }, { food: "chicken", grams: 150 }] : [] });
+    return json({ parts: user.includes("curry") ? [{ food: "rice" }, { food: "chicken" }] : [] });
   }
   if (system.startsWith("Estimate")) {
     stats.estimate++;
-    return json({ kcal_per_100g: 400, protein_per_100g: 10, carbs_per_100g: 50, fat_per_100g: 18, grams_per_serving: 50 });
+    return json({ kcal_per_100g: 400, protein_per_100g: 10, carbs_per_100g: 50, fat_per_100g: 18 });
   }
   if (system.startsWith("You look up")) {
     stats.restaurant++;

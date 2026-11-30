@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heatLevel, monthCalendar } from "./month";
+import { heatLevel, monthCalendar, monthRange } from "./month";
 
 describe("monthCalendar", () => {
   it("lists every day of the month", () => {
@@ -18,6 +18,19 @@ describe("monthCalendar", () => {
     const { days } = monthCalendar("2026-12-31");
     expect(days[0]).toBe("2026-12-01");
     expect(days.at(-1)).toBe("2026-12-31");
+  });
+});
+
+describe("monthRange", () => {
+  it("covers a year back and two months ahead", () => {
+    const months = monthRange("2026-11-29", null);
+    expect(months[0]).toBe("2025-11");
+    expect(months.at(-1)).toBe("2027-01");
+    expect(months).toHaveLength(15);
+  });
+
+  it("reaches back to an older first meal", () => {
+    expect(monthRange("2026-11-29", "2024-03-05")[0]).toBe("2024-03");
   });
 });
 

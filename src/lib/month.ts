@@ -14,6 +14,17 @@ export function monthCalendar(today: string) {
   };
 }
 
+/** Months (YYYY-MM) from at least a year back, or the first meal, to two ahead. */
+export function monthRange(today: string, firstLogged: string | null) {
+  const index = (date: string) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
+  const current = index(today);
+  const start = Math.min(current - 12, firstLogged ? index(firstLogged) : current);
+  return Array.from({ length: current + 2 - start + 1 }, (_, i) => {
+    const month = start + i;
+    return `${Math.floor(month / 12)}-${String((month % 12) + 1).padStart(2, "0")}`;
+  });
+}
+
 /** Shades a day by how much of its calorie target was logged. Over target is the darkest. */
 export function heatLevel(kcal: number, target: number | null): HeatLevel {
   if (kcal <= 0) return 0;

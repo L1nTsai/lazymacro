@@ -1,0 +1,173 @@
+/* The drawn fridge: line art in the app's neutrals. Borders only, no shadows. */
+.fridge {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  perspective: 1400px;
+}
+
+.fridge-inside {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 27%;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.fridge-cabinet {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 2px solid var(--border-strong);
+  border-radius: 18px;
+}
+.fridge-freezer {
+  flex: 1.15;
+  min-height: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px 12px 4px 4px;
+  background: var(--surface);
+}
+.fridge-cold {
+  flex: 4.4;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px 4px 12px 12px;
+}
+/* A glass shelf: the line its items stand on. */
+.fridge-glass {
+  padding-top: 2px;
+  border-bottom: 3px double var(--border-strong);
+}
+.fridge-drawer {
+  position: relative;
+  flex: 1.15;
+  min-height: 0;
+  margin: 5px 0;
+  padding: 2px 2px 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px 4px 10px 10px;
+}
+.fridge-drawer::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: 35%;
+  width: 30%;
+  height: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--background);
+}
+
+/* The open door's inner side, hinged on the right. */
+.fridge-door-inside {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 4px;
+  border: 2px solid var(--border-strong);
+  border-radius: 6px 18px 18px 6px;
+  background: var(--surface);
+  transform-origin: right center;
+  transform: rotateY(-90deg);
+  transition: transform 260ms ease-in;
+}
+.fridge-bin {
+  border-bottom: 10px solid var(--border);
+  border-radius: 0 0 6px 6px;
+}
+.fridge-cabinet {
+  visibility: hidden;
+  transition: visibility 0s 520ms;
+}
+
+/* The closed door covers everything, and swings away on its right-hand hinge. */
+.fridge-front {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  transform-origin: right center;
+  transition: transform 260ms ease-out 260ms, visibility 0s;
+}
+.fridge-panel {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  border: 2px solid var(--border-strong);
+  background: var(--background);
+}
+.fridge-panel-freezer {
+  flex: 1.15;
+  border-radius: 18px 18px 4px 4px;
+}
+.fridge-panel-main {
+  flex: 4.4;
+  border-radius: 4px 4px 18px 18px;
+}
+.fridge-handle {
+  position: absolute;
+  left: 14px;
+  width: 10px;
+  border: 2px solid var(--border-strong);
+  border-radius: 5px;
+}
+.fridge-panel-freezer .fridge-handle {
+  top: 28%;
+  bottom: 14px;
+}
+.fridge-panel-main .fridge-handle {
+  top: 14px;
+  height: 34%;
+}
+
+.fridge[data-open] .fridge-cabinet {
+  visibility: visible;
+  transition: visibility 0s;
+}
+.fridge[data-open] .fridge-front {
+  visibility: hidden;
+  transform: rotateY(90deg);
+  transition: transform 260ms ease-in, visibility 0s 260ms;
+}
+.fridge[data-open] .fridge-door-inside {
+  transform: rotateY(0deg);
+  transition: transform 260ms ease-out 260ms;
+}
+
+.pantry {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  padding: 4px 8px 8px;
+  border: 2px solid var(--border-strong);
+  border-radius: 8px;
+}
+.pantry-shelf {
+  padding-top: 4px;
+  border-bottom: 4px solid var(--border);
+}
+.pantry-shelf:last-child {
+  border-bottom: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fridge-front,
+  .fridge-door-inside,
+  .fridge-cabinet,
+  .fridge[data-open] .fridge-front,
+  .fridge[data-open] .fridge-door-inside {
+    transition: none;
+  }
+}

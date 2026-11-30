@@ -22,7 +22,7 @@ export function scoreCase(expected: ExpectedItem[], meals: DraftMeal[], expected
       continue;
     }
     const [item] = remaining.splice(index, 1);
-    if (grams !== null && Math.abs(item.grams - grams) > grams * GRAMS_TOLERANCE) {
+    if (grams !== null && (item.grams === null || Math.abs(item.grams - grams) > grams * GRAMS_TOLERANCE)) {
       misses.push(`${item.food.name}: expected about ${grams} g, got ${item.grams} g`);
       continue;
     }

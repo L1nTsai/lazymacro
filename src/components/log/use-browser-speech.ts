@@ -38,13 +38,22 @@ export function useBrowserSpeech(onFinished: (text: string) => void) {
   const [liveText, setLiveText] = useState("");
   const [error, setError] = useState<SpeechError | null>(null);
   const stopRef = useRef<() => void>(() => {});
+  const cancelRef = useRef<() => void>(() => {});
   const finishedRef = useRef(onFinished);
 
   useEffect(() => {
     finishedRef.current = onFinished;
   }, [onFinished]);
 
-  useEffect(() => () => stopRef.current(), []);
+  // Leaving the page drops what was heard instead of reporting it. In
+  // development React also runs this once on arrival, which isn't a failure.
+  useEffect(
+    () => () => {
+      cancelRef.current();
+      setRecording(false);
+    },
+    [],
+  );
 
   const start = useCallback(() => {
     setError(null);
@@ -68,6 +77,7 @@ export function useBrowserSpeech(onFinished: (text: string) => void) {
     recognizer.lang = navigator.language || "en-US";
 
     let text = "";
+    let cancelled = false;
     let failure: SpeechError | null = null;
     let timer: ReturnType<typeof setTimeout>;
     const stopAfter = (ms: number) => {
@@ -89,6 +99,7 @@ export function useBrowserSpeech(onFinished: (text: string) => void) {
     recognizer.onend = () => {
       clearTimeout(timer);
       clearTimeout(hardStop);
+      if (cancelled) return;
       setRecording(false);
       if (text) finishedRef.current(text);
       else setError(failure ?? "no-speech");
@@ -97,6 +108,12 @@ export function useBrowserSpeech(onFinished: (text: string) => void) {
     stopRef.current = () => {
       clearTimeout(timer);
       recognizer.stop();
+    };
+    cancelRef.current = () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimeout(hardStop);
+      recognizer.abort();
     };
 
     try {

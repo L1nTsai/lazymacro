@@ -19,17 +19,14 @@ describe("toGrams", () => {
   it("prefers the food's own measured cup over density", () => {
     expect(toGrams(2, "cups", milk)).toEqual({ grams: 488, assumption: null });
   });
-  it("flags volume when density is unknown", () => {
-    const result = toGrams(100, "ml", plain);
-    expect(result.grams).toBe(100);
-    expect(result.assumption).toMatch(/water/);
+  it("leaves volume empty when density is unknown, rather than assuming water", () => {
+    expect(toGrams(100, "ml", plain)).toEqual({ grams: null, assumption: null });
   });
-  it("uses named portions and says so", () => {
+  it("uses named portions from the database and says so", () => {
     expect(toGrams(2, "large", egg)).toEqual({ grams: 100, assumption: "Assumed 1 large is 50 g" });
   });
-  it("uses a typical size for vague amounts", () => {
-    expect(toGrams(1, "scoop", plain)).toEqual({ grams: 30, assumption: "Assumed 1 scoop is 30 g" });
-    expect(toGrams(2, "handfuls", plain).grams).toBe(60);
+  it("never invents a size for vague or counted amounts", () => {
+    for (const unit of ["scoop", "handfuls", "serving", "thing", "slice"]) expect(toGrams(2, unit, plain).grams).toBe(null);
   });
   it("uses a person's saved portion without flagging it", () => {
     expect(toGrams(1, "scoop", plain, 32)).toEqual({ grams: 32, assumption: null });
@@ -39,24 +36,6 @@ describe("toGrams", () => {
   });
   it("treats a food's saved serving as known, so a repeat keeps its calories", () => {
     expect(toGrams(1, "serving", { densityGPerMl: null, portions: [{ label: "serving", grams: 123 }] })).toEqual({ grams: 123, assumption: null });
-  });
-  it("uses the parser's size when the database has none, and flags it", () => {
-    expect(toGrams(3, "large", plain, null, 50)).toEqual({ grams: 150, assumption: "Assumed 1 large is 50 g" });
-    expect(toGrams(0.5, "cup", plain, null, 148).grams).toBe(74);
-  });
-  it("prefers the database's own size over the parser's", () => {
-    expect(toGrams(2, "large", egg, null, 999).grams).toBe(100);
-    expect(toGrams(1, "cup", milk, null, 999).grams).toBe(244);
-    expect(toGrams(100, "ml", milk, null, 999).grams).toBe(103);
-  });
-  it("ignores an impossible size from the parser", () => {
-    expect(toGrams(1, "scoop", plain, null, 50000).grams).toBe(30);
-    expect(toGrams(1, "scoop", plain, null, -5).grams).toBe(30);
-  });
-  it("flags anything it can't size", () => {
-    const result = toGrams(2, "thing", plain);
-    expect(result.grams).toBe(200);
-    expect(result.assumption).toMatch(/Assumed/);
   });
 });
 

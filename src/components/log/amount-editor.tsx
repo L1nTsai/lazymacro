@@ -45,6 +45,7 @@ export function AmountEditor({
           </Select>
         </Field>
       </div>
+      {grams === null && Number(quantityText) > 0 ? <p role="status" className="text-sm">No known weight for 1 {normalizeUnit(unit)}. Choose grams.</p> : null}
       {macros && grams ? (
         <dl className="grid grid-cols-4 gap-2 rounded-md border border-border p-3 text-center text-sm tabular-nums">
           <div><dt className="text-muted">kcal</dt><dd className="font-medium">{Math.round(macros.kcal)}</dd></div>

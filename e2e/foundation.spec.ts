@@ -18,7 +18,7 @@ async function expectDesignRules(page: Page) {
     if (root.scrollWidth > window.innerWidth + 1) found.push("page scrolls sideways");
 
     for (const el of document.querySelectorAll("main, main *, form, nav, nav *")) {
-      if (el.closest("svg") || el.closest("[aria-hidden]") || (el as HTMLElement).inert) continue;
+      if (el.closest("svg") || el.closest("[aria-hidden]") || el.closest(".window-scroll") || (el as HTMLElement).inert) continue;
       const box = el.getBoundingClientRect();
       if (box.height > 0 && box.bottom > viewport + 1 && getComputedStyle(el).position !== "fixed") {
         found.push(`${el.tagName} "${el.textContent?.slice(0, 30)}" is cut off at ${Math.round(box.bottom)}px`);
@@ -253,9 +253,11 @@ test("setup goes one page at a time, in imperial units", async ({ page }, info) 
   const mic = (await page.getByRole("link", { name: "Log a meal" }).boundingBox())!;
   expect(Math.abs(mic.x + mic.width / 2 - page.viewportSize()!.width / 2)).toBeLessThanOrEqual(1);
 
-  await page.getByRole("region", { name: "Meal ideas" }).getByRole("link").click();
-  await expect(page.getByRole("heading", { name: "Ideas", exact: true })).toBeVisible();
-  await page.goBack();
+  await page.getByRole("button", { name: "Open meal ideas" }).click();
+  const ideas = page.getByRole("dialog", { name: "Example meal ideas" });
+  await expect(ideas.getByRole("heading", { name: "Example meal ideas" })).toBeVisible();
+  await ideas.getByRole("button", { name: "Close" }).click();
+  await expect(ideas).toHaveCount(0);
 
   await page.getByRole("link", { name: "Log a meal" }).click();
   await expect(page.getByRole("heading", { name: "Log a meal" })).toBeVisible();
@@ -301,18 +303,37 @@ test("logged meals fill the ring and bars, and live on their own pages", async (
   await page.screenshot({ path: `test-results/${info.project.name}-today-filled-dark.png` });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // Each meal opens on its own page, with a slide each way.
+  // The calorie card flips into a window listing the day's food.
   await expect(page.getByRole("region", { name: "Meal ideas" })).toContainText("1,164 kcal left");
-  const breakfast = page.getByRole("link", { name: /^Breakfast/ });
-  for (const text of ["1,100 kcal", "P 60 g", "C 130 g", "F 30 g"]) await expect(breakfast).toContainText(text);
-  await expect(page.getByRole("link", { name: /^Lunch/ })).toContainText("None");
+  await page.getByRole("button", { name: "See what you ate today" }).click();
+  const today = page.getByRole("dialog", { name: "Today's food" });
+  const food = today.getByRole("list", { name: "Food eaten" }).getByRole("link");
+  await expect(food.first()).toContainText("1,100 kcal");
+  await expectDesignRules(page);
+  await page.screenshot({ path: `test-results/${info.project.name}-today-window.png` });
+  await today.getByRole("button", { name: "Close" }).click();
+  await expect(today).toHaveCount(0);
+
+  // Escape closes it too.
+  await page.getByRole("button", { name: "See what you ate today" }).click();
+  await page.keyboard.press("Escape");
+  await expect(today).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Open meal ideas" }).click();
+  const ideas = page.getByRole("dialog", { name: "Example meal ideas" });
+  await expect(ideas).toContainText("1,164 kcal left");
+  await ideas.getByRole("button", { name: "Close" }).click();
+  await expect(ideas).toHaveCount(0);
+
+  // Meal pages still slide each way.
+  await page.goto("/meals");
   await expectSlide(page, () => page.getByRole("link", { name: /^Breakfast/ }).click());
   await expect(page.getByRole("heading", { name: "Breakfast" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
   await expectDesignRules(page);
   await expectSlide(page, () => page.getByRole("link", { name: "Back" }).click());
   await expect(page.getByRole("heading", { name: /^Hi,/ })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+  await page.goto("/meals");
   await page.getByRole("link", { name: /^Breakfast/ }).click();
   await expect(page.getByRole("heading", { name: "Breakfast" })).toBeVisible();
   await expect(page.getByRole("list", { name: "Items" }).getByRole("link").first()).toContainText("1100 kcal");

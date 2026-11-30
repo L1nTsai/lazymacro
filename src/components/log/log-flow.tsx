@@ -4,16 +4,16 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { addTransitionType, startTransition, useCallback, useEffect, useRef, useState, ViewTransition, type PointerEvent as ReactPointerEvent } from "react";
 import { Pager } from "@/components/pager";
-import { Button, Chevron, Field, FormError, Input, NavList, Select, TrustBadge } from "@/components/ui";
+import { Button, Chevron, Field, FormError, Input, Select, TrustBadge } from "@/components/ui";
 import { newClientId } from "@/lib/client-id";
-import { macrosFor, servingToPer100g } from "@/lib/logging/amounts";
+import { isWeightUnit, macrosFor, servingToPer100g } from "@/lib/logging/amounts";
 import type { DraftFood, DraftItem, DraftMeal } from "@/lib/logging/types";
 import { AmountEditor, recalculate } from "./amount-editor";
 import { FoodPicker } from "./food-picker";
 import { useBrowserSpeech } from "./use-browser-speech";
 import { useRecorder } from "./use-recorder";
 
-type Stage = "capture" | "type" | "working" | "review" | "item" | "swap" | "add" | "label" | "favorite-name" | "favorites" | "remember";
+type Stage = "capture" | "working" | "review" | "item" | "swap" | "add" | "label" | "favorite-name" | "favorites" | "remember";
 type Budget = { today: string; kcalLeft: number | null; currentMeal: DraftMeal["mealType"] };
 type Favorite = { id: string; name: string; kcal: number };
 type Offer = { phrase: string; food_id: string; food_name: string };
@@ -44,6 +44,7 @@ const SPEECH_MESSAGES = {
 const totalsOf = (items: DraftItem[]) =>
   items.reduce(
     (sum, item) => {
+      if (item.grams === null) return sum;
       const macros = macrosFor(item.food, item.grams);
       return { kcal: sum.kcal + macros.kcal, protein: sum.protein + macros.protein, carbs: sum.carbs + macros.carbs, fat: sum.fat + macros.fat };
     },
@@ -56,9 +57,10 @@ function draftItemFor(food: DraftFood, phrase: string | null = null): DraftItem 
     phrase,
     parsedFood: null,
     dish: null,
-    quantity: 100,
+    quantity: null,
     unit: "g",
-    grams: 100,
+    grams: null,
+    needsAmount: true,
     food,
     adjusted: false,
     corrected: false,
@@ -66,8 +68,51 @@ function draftItemFor(food: DraftFood, phrase: string | null = null): DraftItem 
   };
 }
 
-function ItemCard({ item, onOpen, onDelete }: { item: DraftItem; onOpen: () => void; onDelete: () => void }) {
-  const macros = macrosFor(item.food, item.grams);
+/** A serving of a chain's dish has a known weight the unit list can't express. */
+const gramsPerUnit = (item: DraftItem) => (item.unit === "serving" && item.grams && item.quantity ? item.grams / item.quantity : null);
+
+/** The item with a typed amount. Without a number and a known size, it stays unfilled. */
+function withAmount(item: DraftItem, text: string, unit: string): DraftItem {
+  const value = Number(text);
+  const quantity = value > 0 ? value : null;
+  const grams = quantity === null ? null : recalculate(item.food, quantity, unit, unit === item.unit ? gramsPerUnit(item) : null).grams;
+  return {
+    ...item,
+    quantity,
+    unit,
+    grams,
+    needsAmount: item.needsAmount || grams === null,
+    assumptions: item.assumptions.filter((a) => !a.startsWith("Assumed 1 ") && !a.startsWith("No known size")),
+  };
+}
+
+/** The empty box on the review screen, for an amount that wasn't said or known. */
+function AmountBox({ item, onChange }: { item: DraftItem; onChange: (item: DraftItem) => void }) {
+  const [text, setText] = useState(item.quantity === null ? "" : String(item.quantity));
+  const servings = item.unit === "serving" && item.food.portions.some((portion) => portion.label === "serving");
+  const unit = servings || isWeightUnit(item.unit) ? item.unit : "g";
+  return (
+    <label className="flex shrink-0 items-center gap-2 text-sm text-muted">
+      {/* The field fills its container, so the container sets its width. */}
+      <span className="block w-24">
+      <Input
+        inputMode="decimal"
+        aria-label={`Amount of ${item.food.name}`}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(withAmount(item, e.target.value, unit));
+        }}
+        className="tabular-nums"
+      />
+      </span>
+      {unit === "serving" ? "servings" : unit}
+    </label>
+  );
+}
+
+function ItemCard({ item, onOpen, onChange, onDelete }: { item: DraftItem; onOpen: () => void; onChange: (item: DraftItem) => void; onDelete: () => void }) {
+  const macros = item.grams === null ? null : macrosFor(item.food, item.grams);
   const start = useRef<number | null>(null);
   const moved = useRef(false);
   const [offset, setOffset] = useState(0);
@@ -91,7 +136,7 @@ function ItemCard({ item, onOpen, onDelete }: { item: DraftItem; onOpen: () => v
   };
 
   return (
-    <div className="relative h-full overflow-hidden">
+    <div className="relative flex h-full flex-col overflow-hidden">
       <div className="absolute inset-y-0 right-0 flex w-24 items-center justify-center text-sm font-medium text-error" aria-hidden="true">Delete</div>
       <button
         type="button"
@@ -104,20 +149,22 @@ function ItemCard({ item, onOpen, onDelete }: { item: DraftItem; onOpen: () => v
         onPointerCancel={onUp}
         aria-label={`Edit ${item.food.name}`}
         style={{ transform: `translateX(${offset}px)`, touchAction: "pan-y" }}
-        className="relative flex h-full w-full flex-col justify-center gap-1 bg-background text-left"
+        className={`relative flex w-full flex-col justify-center gap-1 bg-background text-left ${item.needsAmount ? "min-h-0 flex-1" : "h-full"}`}
       >
         <span className="flex items-baseline justify-between gap-3">
           <span className="truncate text-sm font-medium">{item.food.name}</span>
-          <span className="shrink-0 text-sm font-medium tabular-nums">{Math.round(macros.kcal)} kcal</span>
+          {macros ? <span className="shrink-0 text-sm font-medium tabular-nums">{Math.round(macros.kcal)} kcal</span> : null}
         </span>
+        {item.needsAmount ? null : (
         <span className="flex items-center gap-2 text-sm whitespace-nowrap text-muted tabular-nums">
           <TrustBadge confidence={item.food.trust} />
           <span>{item.grams} g</span>
-          <span>P {macros.protein}</span>
-          <span>C {macros.carbs}</span>
-          <span>F {macros.fat}</span>
+          <span>P {macros?.protein}</span>
+          <span>C {macros?.carbs}</span>
+          <span>F {macros?.fat}</span>
         </span>
-        {item.assumptions[0] ? (
+        )}
+        {!item.needsAmount && item.assumptions[0] ? (
           <span className="flex items-center gap-2">
             <span className="truncate rounded px-1.5 py-0.5 text-xs font-medium" style={{ background: "var(--status-estimated)", color: "var(--on-status-amber)" }}>
               {item.assumptions[0]}
@@ -126,6 +173,13 @@ function ItemCard({ item, onOpen, onDelete }: { item: DraftItem; onOpen: () => v
           </span>
         ) : null}
       </button>
+      {item.needsAmount ? (
+        <div className="relative flex shrink-0 items-center gap-2 bg-background pb-2">
+          <AmountBox item={item} onChange={onChange} />
+          <TrustBadge confidence={item.food.trust} />
+          <span className="truncate text-xs text-muted">{item.assumptions[0] ?? (item.grams === null ? "Enter amount" : `${item.grams} g`)}</span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -135,6 +189,10 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   const params = useSearchParams();
   const [stage, setStage] = useState<Stage>("capture");
   const [text, setText] = useState("");
+  // Spoken words stay a voice log even after they're edited.
+  const [fromVoice, setFromVoice] = useState(false);
+  // Starts on the clock's guess; the buttons above the mic change it.
+  const [mealType, setMealType] = useState<DraftMeal["mealType"]>(budget.currentMeal);
   const [workingText, setWorkingText] = useState("Reading your meal");
   const [error, setError] = useState<{ message: string; retry: (() => void) | null } | null>(null);
   const [meals, setMeals] = useState<DraftMeal[]>([]);
@@ -175,19 +233,19 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
         const response = await fetch("/api/parse", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: input, source }),
+          body: JSON.stringify({ text: input, source, mealType }),
         });
         const body = await response.json();
         if (!response.ok) {
           setText(input);
-          setStage("type");
+          setStage("capture");
           setError({ message: body.error, retry: body.retryable ? () => retries.current.parse(input, source) : null });
           return;
         }
         if (body.meals.length === 0) {
           setText(input);
-          setStage("type");
-          setError({ message: "No food found in that. Try rewording it, or search for the food.", retry: null });
+          setStage("capture");
+          setError({ message: "No food found in that. Try rewording it.", retry: null });
           return;
         }
         setMeals(body.meals);
@@ -196,12 +254,22 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
         go("review");
       } catch {
         setText(input);
-        setStage("type");
+        setStage("capture");
         setError({ message: "You're offline or the connection dropped. Your text is still here.", retry: () => retries.current.parse(input, source) });
       }
     },
-    [go],
+    [go, mealType],
   );
+
+  /**
+   * Heard words are added to the box, and nothing goes to the AI until the
+   * person taps Continue. Speaking again adds to what's already there.
+   */
+  const addSpoken = useCallback((spoken: string) => {
+    setError(null);
+    setFromVoice(true);
+    setText((current) => [current.trim(), spoken.trim()].filter(Boolean).join(" "));
+  }, []);
 
   const transcribe = useCallback(
     async (audio: Blob) => {
@@ -225,13 +293,14 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
           return;
         }
         pendingAudio.current = null;
-        await parse(body.transcript, "voice");
+        addSpoken(body.transcript);
+        setStage("capture");
       } catch {
         setStage("capture");
         setError({ message: "You're offline or the connection dropped. Your recording is still here.", retry: () => retries.current.transcribe(audio) });
       }
     },
-    [parse],
+    [addSpoken],
   );
 
   useEffect(() => {
@@ -239,9 +308,18 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   }, [parse, transcribe]);
 
   const recorder = useRecorder(transcribe);
-  const speech = useBrowserSpeech(useCallback((spoken: string) => void parse(spoken, "voice"), [parse]));
+  const speech = useBrowserSpeech(addSpoken);
   const voice = browserVoice ? speech : recorder;
   const voiceError = browserVoice ? (speech.error ? SPEECH_MESSAGES[speech.error] : null) : recorder.error ? RECORDER_MESSAGES[recorder.error] : null;
+
+  // Development mounts the page twice and the first listen is cancelled, so
+  // this lets the second mount start it again.
+  useEffect(
+    () => () => {
+      autoStarted.current = false;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (params.get("start") === "1" && !autoStarted.current) {
@@ -259,26 +337,20 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
 
   const openItem = (item: DraftItem) => {
     setActiveKey(item.key);
-    setQuantityText(String(item.quantity));
+    setQuantityText(item.quantity === null ? "" : String(item.quantity));
     go("item");
   };
-
-  /** A serving of a chain's dish has a known weight the unit list can't express. */
-  const gramsPerUnit = (item: DraftItem) => (item.unit === "serving" ? item.grams / item.quantity : null);
 
   const setAmount = (quantity: string, unit: string) => {
     if (!active) return;
     setQuantityText(quantity);
-    const value = Number(quantity);
-    if (!(value > 0)) return;
-    const { grams } = recalculate(active.food, value, unit, unit === active.unit ? gramsPerUnit(active) : null);
-    updateItem(active.key, { quantity: value, unit, grams, assumptions: active.assumptions.filter((a) => !a.startsWith("Assumed 1 ")) });
+    updateItem(active.key, withAmount(active, quantity, unit));
   };
 
   const addFood = (food: DraftFood) => {
     if (!meal) {
       const item = draftItemFor(food);
-      setMeals([{ clientId: newClientId(), eatenOn: budget.today, mealType: budget.currentMeal, source: "manual", transcript: null, items: [item] }]);
+      setMeals([{ clientId: newClientId(), eatenOn: budget.today, mealType, source: "manual", transcript: null, items: [item] }]);
       setMealIndex(0);
     } else {
       updateMeal({ items: [...meal.items, draftItemFor(food)] });
@@ -288,10 +360,14 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
 
   const swapFood = (food: DraftFood) => {
     if (!active) return;
-    const { grams } = recalculate(food, active.quantity, active.unit, null);
+    const grams = active.quantity === null ? null : recalculate(food, active.quantity, active.unit, null).grams;
+    // The new food may have no size for the old unit, so the amount is asked for again.
+    const refill = grams === null ? { quantity: null, unit: "g", needsAmount: true } : {};
+    if (grams === null) setQuantityText("");
     updateItem(active.key, {
       food,
       grams,
+      ...refill,
       corrected: true,
       assumptions: [],
     });
@@ -299,7 +375,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   };
 
   const saveLabel = () => {
-    const grams = Number(label.grams) || 100;
+    const grams = Number(label.grams);
     const { per100g } = servingToPer100g(
       { kcal: Number(label.kcal), protein: Number(label.protein), carbs: Number(label.carbs), fat: Number(label.fat) },
       grams,
@@ -315,9 +391,10 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
       portions: [{ label: "serving", grams }],
       newFood: { source: "custom", sourceId: null },
     };
-    const item = { ...draftItemFor(food), quantity: 1, unit: "serving", grams };
+    // The label says what a serving holds, not how many they ate.
+    const item = { ...draftItemFor(food), unit: "serving" };
     if (!meal) {
-      setMeals([{ clientId: newClientId(), eatenOn: budget.today, mealType: budget.currentMeal, source: "manual", transcript: null, items: [item] }]);
+      setMeals([{ clientId: newClientId(), eatenOn: budget.today, mealType, source: "manual", transcript: null, items: [item] }]);
       setMealIndex(0);
     } else {
       updateMeal({ items: [...meal.items, item] });
@@ -327,7 +404,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   };
 
   const labelValid =
-    label.name.trim() !== "" &&
+    label.name.trim() !== "" && Number(label.grams) > 0 &&
     Number(label.kcal) >= 0 && Number(label.kcal) <= 10000 && label.kcal !== "" &&
     Number(label.protein) >= 0 && label.protein !== "" &&
     Number(label.carbs) >= 0 && label.carbs !== "" &&
@@ -398,7 +475,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
       const response = await fetch(`/api/favorites/${favorite.id}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ clientId: oneTapId.current }),
+        body: JSON.stringify({ clientId: oneTapId.current, mealType }),
       });
       const body = await response.json();
       if (!response.ok) {
@@ -411,25 +488,6 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
     }
   };
 
-  const copyYesterday = async () => {
-    setError(null);
-    try {
-      const response = await fetch("/api/meals/copy", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ clientId: oneTapId.current }),
-      });
-      const body = await response.json();
-      if (!response.ok) {
-        setError({ message: body.error, retry: null });
-        return;
-      }
-      finish();
-    } catch {
-      setError({ message: "You're offline or the connection dropped. Try again; it won't be logged twice.", retry: copyYesterday });
-    }
-  };
-
   const errorBlock = error ? (
     <div className="space-y-2">
       <FormError message={error.message} />
@@ -438,13 +496,12 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
   ) : null;
 
   const totals = meal ? totalsOf(meal.items) : null;
-  const leftAfter = budget.kcalLeft !== null && meal?.eatenOn === budget.today && totals ? budget.kcalLeft - totals.kcal : null;
-  const yesterdayMeal = budget.currentMeal;
-  const backStage = (stage === "item" || stage === "add" || stage === "favorite-name") ? "review" : stage === "swap" ? "item" : stage === "label" ? "add" : stage === "type" || stage === "favorites" ? "capture" : stage === "review" ? (mealIndex > 0 ? "review" : "capture") : null;
+  const missing = meals.flatMap((m) => m.items).filter((item) => item.grams === null).length;
+  const leftAfter = budget.kcalLeft !== null && !meal?.items.some((item) => item.grams === null) && meal?.eatenOn === budget.today && totals ? budget.kcalLeft - totals.kcal : null;
+  const backStage = (stage === "item" || stage === "add" || stage === "favorite-name") ? "review" : stage === "swap" ? "item" : stage === "label" ? "add" : stage === "favorites" ? "capture" : stage === "review" ? (mealIndex > 0 ? "review" : "capture") : null;
 
   const title: Record<Stage, string> = {
     capture: "Log a meal",
-    type: "Type your meal",
     working: workingText,
     review: meals.length > 1 ? `Meal ${mealIndex + 1} of ${meals.length}` : "Check your meal",
     item: "Edit item",
@@ -458,7 +515,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
 
   return (
     <div className="mx-auto flex h-full w-full flex-col bg-background px-4 pt-[max(env(safe-area-inset-top),0.5rem)] pb-[max(env(safe-area-inset-bottom),1rem)] lg:max-w-xl lg:py-6">
-      <div className="-ml-3 flex h-11 shrink-0 items-center">
+      <div className="-mx-3 flex h-11 shrink-0 items-center justify-between">
         {stage === "capture" ? (
           <Link href="/" transitionTypes={["nav-back"]} aria-label="Back" className="flex size-11 items-center justify-center"><Chevron direction="left" /></Link>
         ) : backStage ? (
@@ -474,6 +531,13 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
           >
             <Chevron direction="left" />
           </button>
+        ) : <span />}
+        {stage === "capture" && !voice.recording ? (
+          <button type="button" onClick={openFavorites} aria-label="Repeat a favorite" className="flex size-11 items-center justify-center">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3.500l2.600 5.300 5.800.800-4.200 4.100 1 5.800L12 16.800l-5.200 2.700 1-5.800-4.200-4.100 5.800-.800z" />
+            </svg>
+          </button>
         ) : null}
       </div>
 
@@ -483,73 +547,69 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
             <h1 className="mb-3 shrink-0 text-2xl font-semibold tracking-tight">{title[stage]}</h1>
 
             {stage === "capture" ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 text-center">
+              <form
+                className="flex min-h-0 flex-1 flex-col gap-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (text.trim() && !voice.recording) void parse(text.trim(), fromVoice ? "voice" : "text");
+                }}
+              >
+                <label className="flex min-h-0 flex-1 flex-col">
+                  <span className="sr-only">What you ate</span>
+                  <textarea
+                    value={voice.recording ? [text.trim(), voice.liveText].filter(Boolean).join(" ") : text}
+                    readOnly={voice.recording}
+                    onChange={(e) => {
+                      setText(e.target.value);
+                      if (!e.target.value.trim()) setFromVoice(false);
+                    }}
+                    maxLength={2000}
+                    placeholder={voice.recording ? "Listening. Tap the button to finish, or just pause." : "Tap the mic and say what you ate, with amounts if you know them. Or tap here to type."}
+                    // Just the words on the page: no border, and no focus outline.
+                    className="bare-field min-h-0 w-full flex-1 resize-none bg-background text-foreground placeholder:text-muted"
+                  />
+                </label>
+                {voiceError ? <FormError message={voiceError} /> : null}
+                {errorBlock}
+                <div className="flex shrink-0 flex-col items-center gap-3">
+                  <div role="radiogroup" aria-label="Meal" className="grid w-full grid-cols-4 gap-2">
+                    {MEAL_OPTIONS.map(([value, name]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={mealType === value}
+                        onClick={() => setMealType(value)}
+                        className={`min-h-11 rounded-md border text-sm font-medium ${mealType === value ? "border-foreground bg-foreground text-background" : "border-border text-foreground"}`}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  <div aria-hidden="true" className={`h-1.5 w-40 overflow-hidden rounded-full bg-track ${voice.recording ? "" : "invisible"}`}>
+                    {!voice.recording ? null : browserVoice ? (
+                      <div className="working-bar h-full w-1/3 rounded-full" style={{ background: "var(--data-calories)" }} />
+                    ) : (
+                      <div className="h-full rounded-full" style={{ width: `${recorder.level * 100}%`, background: "var(--data-calories)" }} />
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => (voice.recording ? voice.stop() : voice.start())}
                     aria-label={voice.recording ? "Stop recording" : "Start recording"}
-                    className="flex size-28 items-center justify-center rounded-full bg-foreground text-background"
+                    className="flex size-24 items-center justify-center rounded-full bg-foreground text-background"
                   >
                     {voice.recording ? (
-                      <span className="size-8 rounded bg-background" />
+                      <span className="size-7 rounded bg-background" />
                     ) : (
-                      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <rect x="9" y="3" width="6" height="11" rx="3" />
                         <path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3" />
                       </svg>
                     )}
                   </button>
-                  {voice.recording ? (
-                    <>
-                      <div aria-hidden="true" className="h-1.5 w-40 overflow-hidden rounded-full bg-track">
-                        {browserVoice ? (
-                          <div className="working-bar h-full w-1/3 rounded-full" style={{ background: "var(--data-calories)" }} />
-                        ) : (
-                          <div className="h-full rounded-full" style={{ width: `${recorder.level * 100}%`, background: "var(--data-calories)" }} />
-                        )}
-                      </div>
-                      <p className="line-clamp-3 min-h-10 max-w-xs text-sm text-muted">{voice.liveText || "Listening. Tap to finish, or just pause."}</p>
-                    </>
-                  ) : (
-                    <p className="max-w-xs text-sm text-muted">Say what you ate, with amounts if you know them.</p>
-                  )}
-                  {voiceError ? <FormError message={voiceError} /> : null}
-                </div>
-                <div className="shrink-0 space-y-3">
-                  {errorBlock}
-                  <NavList>
-                    <button type="button" onClick={() => go("type")} className="flex min-h-12 w-full items-center justify-between px-4 text-sm font-medium">Type instead<Chevron direction="right" /></button>
-                    <button type="button" onClick={() => go("add")} className="flex min-h-12 w-full items-center justify-between px-4 text-sm font-medium">Search foods<Chevron direction="right" /></button>
-                    <button type="button" onClick={openFavorites} className="flex min-h-12 w-full items-center justify-between px-4 text-sm font-medium">Repeat a favorite<Chevron direction="right" /></button>
-                    <button type="button" onClick={copyYesterday} className="flex min-h-12 w-full items-center justify-between px-4 text-sm font-medium">Copy yesterday&apos;s {yesterdayMeal}<Chevron direction="right" /></button>
-                  </NavList>
-                </div>
-              </div>
-            ) : null}
-
-            {stage === "type" ? (
-              <form
-                className="flex min-h-0 flex-1 flex-col gap-3"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (text.trim()) void parse(text.trim(), "text");
-                }}
-              >
-                <label className="block">
-                  <span className="sr-only">What you ate</span>
-                  <textarea
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    rows={5}
-                    maxLength={2000}
-                    placeholder="60 grams of quick oats, 300 grams of milk and one scoop of whey"
-                    className="w-full rounded-md border border-border bg-background p-3 text-foreground placeholder:text-muted"
-                  />
-                </label>
-                {errorBlock}
-                <div className="mt-auto">
-                  <Button type="submit" disabled={!text.trim()} className="w-full">Continue</Button>
+                  {/* Holds its space so the mic doesn't move when words arrive. */}
+                  <Button type="submit" className={`w-full ${text.trim() && !voice.recording ? "" : "invisible"}`}>Continue</Button>
                 </div>
               </form>
             ) : null}
@@ -579,7 +639,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
                       label="Items"
                       items={meal.items}
                       rowHeight={84}
-                      renderRow={(item) => <ItemCard item={item} onOpen={() => openItem(item)} onDelete={() => removeItem(item.key)} />}
+                      renderRow={(item) => <ItemCard key={item.key} item={item} onOpen={() => openItem(item)} onChange={(next) => updateItem(item.key, next)} onDelete={() => removeItem(item.key)} />}
                     />
                   ) : (
                     <p className="text-sm text-muted">No items left. Add a food to continue.</p>
@@ -588,8 +648,14 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
                 <div className="shrink-0 space-y-3 border-t border-border pt-3">
                   {totals ? (
                     <div className="flex items-baseline justify-between text-sm tabular-nums">
-                      <span className="font-medium">{Math.round(totals.kcal).toLocaleString("en-US")} kcal</span>
-                      <span className="text-muted">P {Math.round(totals.protein)} C {Math.round(totals.carbs)} F {Math.round(totals.fat)}</span>
+                      {/* With nothing filled in yet, a total of 0 would read as a result. */}
+                      {meal.items.length > 0 && meal.items.every((item) => item.grams === null) ? null : (
+                        <>
+                          <span className="font-medium">{Math.round(totals.kcal).toLocaleString("en-US")} kcal</span>
+                          <span className="text-muted">P {Math.round(totals.protein)} C {Math.round(totals.carbs)} F {Math.round(totals.fat)}</span>
+                        </>
+                      )}
+                      {missing ? <span role="status" className="text-muted">{missing === 1 ? "1 amount needed" : `${missing} amounts needed`}</span> : null}
                       {leftAfter !== null ? <span className="text-muted">{Math.round(Math.abs(leftAfter)).toLocaleString("en-US")} {leftAfter < 0 ? "over" : "left"}</span> : null}
                     </div>
                   ) : null}
@@ -599,7 +665,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
                   ) : (
                     <div className="grid grid-cols-[auto_1fr] gap-2">
                       <Button type="button" variant="secondary" onClick={() => go("favorite-name")}>{favoriteName ? "Favorite" : "Save favorite"}</Button>
-                      <Button type="button" disabled={saving || meals.some((m) => m.items.length === 0)} onClick={confirm}>Confirm</Button>
+                      <Button type="button" disabled={saving || missing > 0 || meals.some((m) => m.items.length === 0)} onClick={confirm}>Confirm</Button>
                     </div>
                   )}
                 </div>
@@ -635,7 +701,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
                   <Button type="button" variant="secondary" onClick={() => go("swap")}>Change food</Button>
                   <Button type="button" variant="danger" onClick={() => { removeItem(active.key); go("review", "nav-back"); }}>Remove</Button>
                 </div>
-                <Button type="button" className="w-full shrink-0" disabled={!(Number(quantityText) > 0)} onClick={() => go("review", "nav-back")}>Done</Button>
+                <Button type="button" className="w-full shrink-0" disabled={quantityText !== "" && !(Number(quantityText) > 0)} onClick={() => go("review", "nav-back")}>Done</Button>
               </div>
             ) : null}
 
@@ -655,7 +721,7 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
                 <Field label="Food name"><Input value={label.name} onChange={(e) => setLabel({ ...label, name: e.target.value })} /></Field>
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Calories"><Input inputMode="decimal" value={label.kcal} onChange={(e) => setLabel({ ...label, kcal: e.target.value })} /></Field>
-                  <Field label="Serving (g)"><Input inputMode="decimal" value={label.grams} onChange={(e) => setLabel({ ...label, grams: e.target.value })} placeholder="100" /></Field>
+                  <Field label="Serving (g)"><Input inputMode="decimal" value={label.grams} onChange={(e) => setLabel({ ...label, grams: e.target.value })} /></Field>
                 </div>
                 <div className="grid grid-cols-3 gap-3">
                   <Field label="Protein (g)"><Input inputMode="decimal" value={label.protein} onChange={(e) => setLabel({ ...label, protein: e.target.value })} /></Field>
