@@ -136,24 +136,64 @@ function newestPerBarcode(foods: BrandedFood[]): BrandedFood[] {
   return kept;
 }
 
-/** USDA's branded foods, over its API. Optional: it needs a free data.gov key. */
-export async function searchBrandedFoods(query: string, fetcher: typeof fetch = fetch, brand: string | null = null): Promise<DraftFood[]> {
-  const key = process.env.USDA_API_KEY;
-  if (!key) return [];
+/** One request to USDA's branded search. A failed request finds nothing. */
+async function requestBranded(query: string, key: string, fetcher: typeof fetch): Promise<BrandedFood[]> {
   const url = new URL("https://api.nal.usda.gov/fdc/v1/foods/search");
   url.searchParams.set("api_key", key);
-  url.searchParams.set("query", query);
-  url.searchParams.set("dataType", "Branded");
-  url.searchParams.set("pageSize", String(BRANDED_FETCHED));
-
   try {
-    const response = await fetcher(url, { signal: AbortSignal.timeout(BRANDED_TIMEOUT_MS) });
+    // Sent as a POST because USDA's server rejects about half of the GET
+    // searches that name a field, such as brandName.
+    const response = await fetcher(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query, dataType: ["Branded"], pageSize: BRANDED_FETCHED }),
+      signal: AbortSignal.timeout(BRANDED_TIMEOUT_MS),
+    });
     if (!response.ok) {
       console.error("usda_branded_failed", { status: response.status });
       return [];
     }
     const body = (await response.json()) as { foods?: BrandedFood[] };
-    const found = newestPerBarcode(body.foods ?? []).flatMap((food) => {
+    return body.foods ?? [];
+  } catch (error) {
+    console.error("usda_branded_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return [];
+  }
+}
+
+/**
+ * The same search, weighted toward one brand's own products. A plain search
+ * ranks by every word, so a big brand can be missing from the results entirely.
+ */
+function withinBrand(query: string, brand: string): string {
+  const name = brand.replace(/["\\]/g, " ").trim();
+  const rest = query.toLowerCase().startsWith(brand.toLowerCase()) ? query.slice(brand.length).trim() : query;
+  return `brandName:"${name}" ${rest}`.trim();
+}
+
+/**
+ * The name a product is filed under. Some labels carry a short name ("ON") while
+ * the company that owns them is the brand people say.
+ */
+function brandOf(food: BrandedFood, wanted: string | null): string | null {
+  const own = food.brandName ?? food.brandOwner ?? null;
+  if (!wanted || brandMatches({ name: food.description, brand: own }, wanted)) return own;
+  return brandMatches({ name: "", brand: food.brandOwner ?? null }, wanted) ? wanted : own;
+}
+
+/** USDA's branded foods, over its API. Optional: it needs a free data.gov key. */
+export async function searchBrandedFoods(query: string, fetcher: typeof fetch = fetch, brand: string | null = null): Promise<DraftFood[]> {
+  const key = process.env.USDA_API_KEY;
+  if (!key) return [];
+  const queries = brand ? [withinBrand(query, brand), query] : [query];
+  const results = await Promise.all(queries.map((q) => requestBranded(q, key, fetcher)));
+  // Taken in turns, so neither search crowds the other out of a short list.
+  const turns = Array.from({ length: Math.max(...results.map((list) => list.length)) }, (_, i) => results.flatMap((list) => list.slice(i, i + 1))).flat();
+  // Both searches can return the same product.
+  const unique = [...new Map(turns.map((food) => [food.fdcId, food])).values()];
+
+  try {
+    const found = newestPerBarcode(unique).flatMap((food) => {
       const value = (id: number) => food.foodNutrients?.find((n) => n.nutrientId === id)?.value;
       const kcal = value(NUTRIENT.kcal);
       const protein = value(NUTRIENT.protein);
@@ -165,7 +205,7 @@ export async function searchBrandedFoods(query: string, fetcher: typeof fetch = 
         {
           id: null,
           name: food.description,
-          brand: food.brandName ?? food.brandOwner ?? null,
+          brand: brandOf(food, brand),
           trust: "verified" as const,
           sourceUrl: `https://fdc.nal.usda.gov/food-details/${food.fdcId}/nutrients`,
           kcal,

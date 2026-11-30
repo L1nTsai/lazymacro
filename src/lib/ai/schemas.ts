@@ -31,6 +31,10 @@ export const dishSchema = z.object({
   parts: z.array(z.object({ food: z.string() })),
 });
 
+export const sizesSchema = z.object({
+  sizes: z.array(z.object({ item: z.number(), grams_per_unit: z.number().nullable() })),
+});
+
 export const estimateSchema = z.object({
   kcal_per_100g: z.number(),
   protein_per_100g: z.number(),

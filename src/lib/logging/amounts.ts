@@ -45,6 +45,12 @@ function findPortion(unit: string, portions: Portion[]): Portion | undefined {
 
 const round = (grams: number) => Math.round(grams * 10) / 10;
 
+/** The food's closest plain spoon or cup size, such as "tbsp" when asked about "tsp". "cup, chopped" doesn't count. */
+function nearestVolumePortion(unit: string, portions: Portion[]): Portion | undefined {
+  const distance = (portion: Portion) => Math.abs(Math.log(VOLUME_ML[normalizeUnit(portion.label)] / VOLUME_ML[unit]));
+  return portions.filter((portion) => VOLUME_ML[normalizeUnit(portion.label)]).sort((a, b) => distance(a) - distance(b))[0];
+}
+
 /**
  * Only real sizes are used: a weight, a saved amount, or the food's own label or
  * database sizes. Anything else is left for the person to fill in.
@@ -66,6 +72,9 @@ export function toGrams(quantity: number, unit: string, food: AmountFood, savedG
       return { grams: round(quantity * exact.grams), assumption: null };
     }
     if (food.densityGPerMl) return { grams: round(quantity * VOLUME_ML[normalized] * food.densityGPerMl), assumption: null };
+    // One real spoon or cup size gives the others.
+    const known = nearestVolumePortion(normalized, food.portions);
+    if (known) return { grams: round((quantity * VOLUME_ML[normalized] * known.grams) / VOLUME_ML[normalizeUnit(known.label)]), assumption: null };
     return { grams: null, assumption: null };
   }
 

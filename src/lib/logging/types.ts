@@ -38,6 +38,8 @@ export const draftItemSchema = z.object({
   grams: z.number().positive().max(100000).nullable(),
   /** Keeps the amount box on the review screen while they type in it. */
   needsAmount: z.boolean().optional(),
+  /** What the AI estimated one of a unit weighs, so changing the count keeps working. */
+  sizeEstimate: z.object({ unit: z.string().max(40), grams: z.number().positive().max(2000) }).optional(),
   food: draftFoodSchema,
   adjusted: z.boolean(),
   corrected: z.boolean(),

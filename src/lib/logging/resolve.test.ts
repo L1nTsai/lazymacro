@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ParsedItem, RestaurantResult } from "../ai/schemas";
-import { candidateLabel, resolveMeals, withBroaderSearch, withStatedWeight, type ResolveDeps } from "./resolve";
+import { candidateLabel, resolveMeals, sizedMatch, withBroaderSearch, withStatedWeight, type ResolveDeps } from "./resolve";
 import type { DraftFood } from "./types";
 
 const usda = (name: string, kcal = 100, extra: Partial<DraftFood> = {}): DraftFood => ({
@@ -45,6 +45,7 @@ function deps(overrides: Partial<ResolveDeps> = {}): ResolveDeps {
     estimateFood: vi.fn(async () => {
       throw new Error("the AI estimate should not have been used");
     }),
+    estimateSizes: vi.fn(async (items) => items.map(() => null)),
     ...overrides,
   };
 }
@@ -350,6 +351,50 @@ describe("no guessed portions", () => {
     expect(item.assumptions).toContain("No known size for 1 scoop");
   });
 
+  const handful = parsed("blackberries", { phrase: "1 handful of black berries", quantity: 2, unit: "handful" });
+  const berries = () => deps({ usdaCandidates: vi.fn(async () => [usda("Blackberries, raw", 43)]), estimateSizes: vi.fn(async () => [30]) });
+
+  it("has the AI estimate a size the database doesn't have, and says so", async () => {
+    const d = berries();
+    const item = (await run([handful], d)).meals[0].items[0];
+    expect(item).toMatchObject({ quantity: 2, unit: "handful", grams: 60, sizeEstimate: { unit: "handful", grams: 30 } });
+    expect(item.needsAmount).toBeUndefined();
+    expect(item.assumptions).toEqual(["AI estimated weight. Check amount"]);
+    expect(item).not.toHaveProperty("unsized");
+    // The weight is estimated, but the nutrition is still the database's.
+    expect(item.food).toMatchObject({ kcal: 43, trust: "verified" });
+    expect(d.estimateSizes).toHaveBeenCalledWith([{ phrase: "1 handful of black berries", food: "Blackberries, raw", unit: "handful" }]);
+  });
+
+  it("asks once for every unsized amount, across meals", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Food")]), estimateSizes: vi.fn(async () => [30, 40]) });
+    const meal = (when: "breakfast" | "lunch") => ({ when: "today" as const, meal: when, items: [handful] });
+    const { meals } = await resolveMeals({ meals: [meal("breakfast"), meal("lunch")] }, context, d);
+    expect(d.estimateSizes).toHaveBeenCalledTimes(1);
+    expect(meals.map((m) => m.items[0].grams)).toEqual([60, 80]);
+  });
+
+  it("never asks for a size when no amount was said or the database has one", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [usda("Peanut butter", 600, { portions: [{ label: "tbsp", grams: 16 }] })]) });
+    const items = (await run([parsed("peanut butter", { quantity: null, unit: "serving" }), parsed("jam", { quantity: 1, unit: "tsp" }), parsed("rice")], d)).meals[0].items;
+    expect(items.map((i) => i.grams)).toEqual([null, 5.3, 100]);
+    expect(d.estimateSizes).not.toHaveBeenCalled();
+  });
+
+  it("keeps the brand warning ahead of the size estimate", async () => {
+    const item = (await run([{ ...handful, brand: "Driscoll's" }], berries())).meals[0].items[0];
+    expect(item.assumptions.map((a) => a.slice(-12))).toEqual([". Check food", "Check amount"]);
+  });
+
+  it("leaves the box empty when the estimate fails or isn't believable", async () => {
+    for (const estimateSizes of [async () => [0], async () => [50000], async () => [null], async () => Promise.reject(new Error("down"))]) {
+      const d = deps({ usdaCandidates: vi.fn(async () => [usda("Blackberries")]), estimateSizes });
+      const item = (await run([handful], d)).meals[0].items[0];
+      expect(item).toMatchObject({ quantity: null, grams: null, needsAmount: true });
+      expect(item).not.toHaveProperty("unsized");
+    }
+  });
+
   it("leaves a restaurant item empty without a count", async () => {
     const found: RestaurantResult = { found: true, name: "Fries", chain: "McDonald's", url: "https://mcdonalds.com/fries", kcal: 320, protein_g: 5, carbs_g: 43, fat_g: 15, serving_grams: null, adjusted: false };
     const d = deps({ lookupRestaurant: vi.fn(async () => found) });
@@ -442,6 +487,36 @@ describe("meals", () => {
     const d = deps({ estimateFood: vi.fn(async () => { throw new Error("down"); }) });
     const { unresolved } = await run([parsed("mystery")], d);
     expect(unresolved).toEqual(["mystery"]);
+  });
+});
+
+describe("sizedMatch", () => {
+  const peanut = (name: string, extra: Partial<DraftFood> = {}) => usda(name, 600, { protein: 24, carbs: 22, fat: 50, ...extra });
+  const tbsp = { portions: [{ label: "tbsp", grams: 16 }] };
+  const bare = peanut("Peanut butter, creamy");
+  const said = parsed("peanut butter", { quantity: 1, unit: "tsp" });
+
+  it("takes the size from a near-identical entry, without asking the AI", async () => {
+    const d = deps({ usdaCandidates: vi.fn(async () => [bare, peanut("Peanut butter, smooth style", tbsp)]) });
+    const item = (await run([said], d)).meals[0].items[0];
+    expect(item).toMatchObject({ grams: 5.3, food: { name: "Peanut butter, smooth style" } });
+    expect(d.estimateSizes).not.toHaveBeenCalled();
+  });
+
+  it("won't swap to a different food or a different version to get a size", () => {
+    const reducedFat = peanut("Peanut butter, reduced fat", { ...tbsp, kcal: 520, carbs: 36, fat: 34 });
+    const candy = peanut("Candies, peanut butter cups", tbsp);
+    const branded = peanut("Peanut butter, crunchy", { ...tbsp, brand: "Jif" });
+    const lowSodium = peanut("Peanut butter, reduced sodium", tbsp);
+    expect(sizedMatch(bare, [bare, reducedFat, candy, branded, lowSodium, peanut("Peanut butter, chunk style", tbsp)], said)).toBe(bare);
+  });
+
+  it("keeps the match when it already has the size, or no size is needed", () => {
+    const own = peanut("Peanut butter, natural", tbsp);
+    const other = peanut("Peanut butter, smooth", tbsp);
+    expect(sizedMatch(own, [other, own], said)).toBe(own);
+    expect(sizedMatch(bare, [bare, other], parsed("peanut butter"))).toBe(bare);
+    expect(sizedMatch(bare, [bare, other], parsed("peanut butter", { quantity: null, unit: "serving" }))).toBe(bare);
   });
 });
 

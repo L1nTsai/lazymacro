@@ -20,6 +20,9 @@ function respond(foods: unknown[]) {
   return vi.fn(async () => new Response(JSON.stringify({ foods }), { status: 200 })) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
 }
 
+const sent = (fetcher: ReturnType<typeof respond>) =>
+  fetcher.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { query: string });
+
 beforeEach(() => vi.stubEnv("USDA_API_KEY", "test-key"));
 afterEach(() => vi.unstubAllEnvs());
 
@@ -27,9 +30,24 @@ describe("searchBrandedFoods", () => {
   it("asks for a long list of branded results", async () => {
     const fetcher = respond([]);
     await searchBrandedFoods("barebells bar", fetcher);
-    const url = fetcher.mock.calls[0][0] as URL;
-    expect(url.searchParams.get("dataType")).toBe("Branded");
-    expect(url.searchParams.get("pageSize")).toBe("50");
+    expect(sent(fetcher)).toEqual([{ query: "barebells bar", dataType: ["Branded"], pageSize: 50 }]);
+  });
+
+  it("also searches inside a named brand, so a big brand isn't ranked out of the results", async () => {
+    const fetcher = respond([]);
+    await searchBrandedFoods("Optimum Nutrition whey protein powder", fetcher, "Optimum Nutrition");
+    expect(sent(fetcher).map((body) => body.query)).toEqual(['brandName:"Optimum Nutrition" whey protein powder', "Optimum Nutrition whey protein powder"]);
+  });
+
+  it("lists a product both searches found only once", async () => {
+    const foods = await searchBrandedFoods("quest bar", respond([product({ brandName: "Quest" })]), "Quest");
+    expect(foods).toHaveLength(1);
+  });
+
+  it("knows a product by its owner when the label has only a short brand name", async () => {
+    const whey = product({ description: "GOLD STANDARD WHEY", brandName: "ON", brandOwner: "Optimum Nutrition, Inc." });
+    const [food] = await searchBrandedFoods("whey", respond([whey]), "Optimum Nutrition");
+    expect(food.brand).toBe("Optimum Nutrition");
   });
 
   it("keeps the label serving and the household size from the label", async () => {

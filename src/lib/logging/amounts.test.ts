@@ -6,6 +6,16 @@ const egg = { densityGPerMl: null, portions: [{ label: "large", grams: 50 }, { l
 const plain = { densityGPerMl: null, portions: [] };
 
 describe("toGrams", () => {
+  it("works out one spoon or cup size from another the food lists", () => {
+    const peanutButter = { densityGPerMl: null, portions: [{ label: "cup", grams: 258 }, { label: "tbsp", grams: 16 }] };
+    expect(toGrams(1, "tsp", peanutButter)).toEqual({ grams: 5.3, assumption: null });
+    expect(toGrams(1, "teaspoon", { densityGPerMl: null, portions: [{ label: "tablespoon", grams: 18 }] }).grams).toBe(6);
+  });
+
+  it("doesn't work out sizes from loose pieces", () => {
+    expect(toGrams(1, "tsp", { densityGPerMl: null, portions: [{ label: "cup, chopped", grams: 150 }] }).grams).toBeNull();
+  });
+
   it("takes weights as given, in any unit", () => {
     expect(toGrams(60, "grams", plain)).toEqual({ grams: 60, assumption: null });
     expect(toGrams(1, "kilo", plain).grams).toBe(1000);

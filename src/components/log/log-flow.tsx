@@ -75,14 +75,15 @@ const gramsPerUnit = (item: DraftItem) => (item.unit === "serving" && item.grams
 function withAmount(item: DraftItem, text: string, unit: string): DraftItem {
   const value = Number(text);
   const quantity = value > 0 ? value : null;
-  const grams = quantity === null ? null : recalculate(item.food, quantity, unit, unit === item.unit ? gramsPerUnit(item) : null).grams;
+  const estimated = item.sizeEstimate?.unit === unit ? item.sizeEstimate.grams : null;
+  const grams = quantity === null ? null : recalculate(item.food, quantity, unit, estimated ?? (unit === item.unit ? gramsPerUnit(item) : null)).grams;
   return {
     ...item,
     quantity,
     unit,
     grams,
     needsAmount: item.needsAmount || grams === null,
-    assumptions: item.assumptions.filter((a) => !a.startsWith("Assumed 1 ") && !a.startsWith("No known size")),
+    assumptions: item.assumptions.filter((a) => !a.startsWith("Assumed 1 ") && !a.startsWith("No known size") && !a.startsWith("AI estimated ")),
   };
 }
 
@@ -90,7 +91,9 @@ function withAmount(item: DraftItem, text: string, unit: string): DraftItem {
 function AmountBox({ item, onChange }: { item: DraftItem; onChange: (item: DraftItem) => void }) {
   const [text, setText] = useState(item.quantity === null ? "" : String(item.quantity));
   const servings = item.unit === "serving" && item.food.portions.some((portion) => portion.label === "serving");
-  const unit = servings || isWeightUnit(item.unit) ? item.unit : "g";
+  // Their own unit stays whenever it has a known weight, so "2" never reads as 2 g.
+  const sized = item.grams !== null || item.sizeEstimate?.unit === item.unit;
+  const unit = sized || servings || isWeightUnit(item.unit) ? item.unit : "g";
   return (
     <label className="flex shrink-0 items-center gap-2 text-sm text-muted">
       {/* The field fills its container, so the container sets its width. */}
@@ -368,6 +371,8 @@ export function LogFlow({ budget, browserVoice }: { budget: Budget; browserVoice
       food,
       grams,
       ...refill,
+      // The estimate was for the old food.
+      sizeEstimate: undefined,
       corrected: true,
       assumptions: [],
     });

@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CASES } from "../evals/meals";
-import { buildDish, estimateFood, lookupRestaurant, parseMealText, pickFoods } from "../src/lib/ai/claude";
+import { buildDish, estimateFood, estimateSizes, lookupRestaurant, parseMealText, pickFoods } from "../src/lib/ai/claude";
 import { scoreCase } from "../src/lib/logging/eval-score";
 import { resolveMeals, withBroaderSearch, type ResolveDeps } from "../src/lib/logging/resolve";
 import type { DraftFood } from "../src/lib/logging/types";
@@ -78,6 +78,7 @@ const deps: ResolveDeps = {
   lookupRestaurant,
   buildDish,
   estimateFood,
+  estimateSizes,
 };
 
 async function main() {

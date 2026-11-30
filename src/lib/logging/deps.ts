@@ -1,4 +1,4 @@
-import { buildDish, estimateFood, lookupRestaurant, pickFoods } from "../ai/claude";
+import { buildDish, estimateFood, estimateSizes, lookupRestaurant, pickFoods } from "../ai/claude";
 import type { createClient } from "../supabase/server";
 import { FOOD_COLUMNS, searchBrandedFoods, searchFoods, toDraftFood } from "./foods-db";
 import { withBroaderSearch, type ResolveDeps } from "./resolve";
@@ -44,6 +44,7 @@ export function resolveDeps(supabase: Client, userId: string): ResolveDeps {
     lookupRestaurant,
     buildDish,
     estimateFood,
+    estimateSizes,
   };
 }
 

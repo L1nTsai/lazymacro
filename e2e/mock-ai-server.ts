@@ -5,7 +5,7 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-const stats = { parse: 0, pick: 0, dish: 0, estimate: 0, restaurant: 0, uploads: 0, deletes: 0, transcribes: 0, groceries: 0, photos: 0, unknown: [] as string[] };
+const stats = { parse: 0, pick: 0, dish: 0, estimate: 0, restaurant: 0, sizes: 0, uploads: 0, deletes: 0, transcribes: 0, groceries: 0, photos: 0, unknown: [] as string[] };
 
 const item = (phrase: string, food: string, quantity: number | null, unit: string, assumptions: string[] = [], extra: object = {}) => ({
   phrase,
@@ -31,6 +31,7 @@ function parseMeal(text: string) {
       ],
     };
   }
+  if (t.includes("handful")) return { meals: [meal([item("1 handful of rice", "rice", 1, "handful")])] };
   if (t.includes("deluxe")) return { meals: [meal([item("a deluxe sandwich", "e2e deluxe sandwich", 1, "serving", [], { restaurant: "Chick-fil-A" })])] };
   if (t.includes("curry")) return { meals: [meal([item("local curry", "e2e local curry", 1, "serving")])] };
   if (t.includes("mystery")) return { meals: [meal([item("mystery snack", "e2e mystery snack", null, "serving")])] };
@@ -130,6 +131,10 @@ function claude(body: { system?: string; messages: { content: string }[] }) {
   if (system.startsWith("You split")) {
     stats.dish++;
     return json({ parts: user.includes("curry") ? [{ food: "rice" }, { food: "chicken" }] : [] });
+  }
+  if (system.startsWith("You estimate what one unit")) {
+    stats.sizes++;
+    return json({ sizes: [...user.matchAll(/^Item (\d+):/gm)].map((match) => ({ item: Number(match[1]), grams_per_unit: 30 })) });
   }
   if (system.startsWith("Estimate")) {
     stats.estimate++;

@@ -263,6 +263,37 @@ test("AI macros appear only as a labelled last resort", async ({ page }, info) =
   expect(food.confidence).toBe("rough");
 });
 
+test("an amount the database can't size is estimated, labelled, and scales when edited", async ({ page }, info) => {
+  await signIn(page, logEmailFor(info.project.name));
+  await typeMeal(page, "a handful of rice");
+  const card = page.getByRole("button", { name: /Edit Rice/ });
+  // The mock says one handful is 30 g.
+  await expect(card).toContainText("30 g");
+  await expect(card).toContainText("AI estimated weight. Check amount");
+  await expectDesignRules(page);
+  await page.screenshot({ path: `test-results/${info.project.name}-log-estimated-size.png` });
+
+  await card.click();
+  await settled(page);
+  // Clearing the box mustn't lose what a handful weighs.
+  await page.getByLabel("Amount").fill("");
+  await page.getByLabel("Amount").fill("2");
+  await expect(page.getByText("60 g", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+  // Back on the review screen the count is still in handfuls.
+  const box = page.getByRole("textbox", { name: /^Amount of Rice/ });
+  await expect(box).toHaveValue("2");
+  await expect(page.getByText("handful", { exact: true })).toBeVisible();
+  await expect(page.getByText("60 g", { exact: true })).toBeVisible();
+  await expectDesignRules(page);
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("heading", { name: /^Hi,/ })).toBeVisible();
+
+  const [row] = queryJson<{ unit: string; quantity: string; grams: string }>(`
+    select unit, quantity::text, grams::text from public.log_entries where user_id = (select id from auth.users where email = '${logEmailFor(info.project.name)}')`);
+  expect([row.unit, Number(row.quantity), Number(row.grams)]).toEqual(["handful", 2, 60]);
+});
+
 test("one sentence with two meals logs two meals", async ({ page }, info) => {
   const email = logEmailFor(info.project.name);
   await signIn(page, email);
