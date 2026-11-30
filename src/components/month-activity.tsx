@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { heatLevel, monthCalendar, type HeatLevel } from "@/lib/month";
 
 const ROW = "grid auto-cols-fr grid-flow-col gap-1";
@@ -40,10 +39,9 @@ export function MonthActivity({
   };
 
   return (
-    <section aria-label="This month" className="flex shrink-0 flex-col gap-2 rounded-lg border border-border p-3">
+    <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-medium">{label}</h2>
-        <Link href="/history" transitionTypes={["nav-forward"]} className="text-sm text-muted underline underline-offset-4">View history</Link>
       </div>
       <div className="space-y-1">
         <div className={ROW}>{days.slice(0, half).map(block)}</div>
@@ -56,6 +54,6 @@ export function MonthActivity({
         ))}
         <span className="ml-1">More</span>
       </div>
-    </section>
+    </div>
   );
 }
