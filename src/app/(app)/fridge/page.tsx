@@ -1,12 +1,11 @@
-import { PageTitle } from "@/components/ui";
+import { FridgeScreen } from "@/components/fridge/fridge-screen";
+import { loadFridge } from "@/lib/fridge/items";
 import { requireProfile } from "@/lib/profile";
+import { createClient } from "@/lib/supabase/server";
 
 export default async function Page() {
-  await requireProfile();
-  return (
-    <div className="space-y-3 px-4 pt-[max(env(safe-area-inset-top),1rem)] lg:py-6">
-      <PageTitle>Fridge</PageTitle>
-      <p className="text-muted">Tracking your ingredients isn&apos;t available yet. It&apos;s planned after voice logging.</p>
-    </div>
-  );
+  const { userId } = await requireProfile();
+  const items = await loadFridge(await createClient(), userId);
+  // The same choice meal logging makes between the browser's voice and Gemini.
+  return <FridgeScreen items={items} browserVoice={!process.env.GEMINI_API_KEY} />;
 }

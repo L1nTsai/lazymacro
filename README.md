@@ -2,7 +2,7 @@
 
 An in-house, mobile-first web app for logging meals by voice and seeing what's left for the day. It installs to the home screen and only works online.
 
-So far it has sign-in, goals, the USDA food database, and logging meals by voice or text with a review step, history, favorites and saved defaults. Fridge and Ideas come next.
+So far it has sign-in, goals, the USDA food database, and logging meals by voice or text with a review step, history, favorites and saved defaults. Fridge mode keeps track of groceries. Ideas come next.
 
 ## Run it
 
@@ -44,6 +44,14 @@ Anyone with a Gmail address can create an account, but it does nothing until you
 Each person gets 10 logged meals a day from the AI, counted in their time zone, and 10 voice recordings. Searching foods and entering label values don't count. To change it, set `daily_limit` in `use_ai_call` with a new migration. Set a spending limit on the Anthropic key in its console too.
 
 `supabase config push` can't be previewed safely: it applies changes even when you answer no to its prompt.
+
+## Fridge mode
+
+Groceries go in by photo, typing, voice or food search. Photos, typed lists and spoken lists are read by Claude into a check list, and nothing is saved until the person puts it in the fridge. A photo can't show everything, so the list is meant to be fixed.
+
+Each item is matched to the food database where possible. Fridge mode never estimates macros: an item with no match is kept by name. Photos are shrunk in the browser, sent to Anthropic to be read, and not stored.
+
+Each person gets 5 AI grocery reads a day. Search is free and doesn't count. Logging a meal doesn't yet take anything out of the fridge.
 
 ## Food data
 

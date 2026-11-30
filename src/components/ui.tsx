@@ -144,15 +144,18 @@ export function SegmentedControl<T extends string>({
   value,
   options,
   onChange,
+  hideLabel = false,
 }: {
   label: string;
+  /** For choices that explain themselves, on a screen short of room. */
+  hideLabel?: boolean;
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
 }) {
   return (
     <div>
-      <span className="mb-1.5 block text-sm font-medium">{label}</span>
+      {hideLabel ? null : <span className="mb-1.5 block text-sm font-medium">{label}</span>}
       <div role="radiogroup" aria-label={label} className="flex gap-px overflow-hidden rounded-md border border-border bg-border">
         {options.map((option) => (
           <button
